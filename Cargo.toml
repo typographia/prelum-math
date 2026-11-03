@@ -1,0 +1,15 @@
+[package]
+name = "prelum-math"
+description = "L3: math. A math list becomes a horizontal box."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+prelum-box = { path = "../prelum-box" }
+prelum-font-tfm = { path = "../prelum-font-tfm" }

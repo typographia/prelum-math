@@ -1,0 +1,40 @@
+//! L3 — math.  A math list becomes a horizontal box.
+//!
+//! This crate stands alone on purpose.  KaTeX, katex-rs and MathJax all take
+//! an expression and return something drawable, and none of them needs a page
+//! builder, a format or an interpreter; the same computation is here, with
+//! TeX's rules: a list of atoms with classes, the eight-by-eight spacing
+//! table, four styles and three sizes.
+//!
+//! The input is a [MathList](atom::Item) — the caller's own parse of the
+//! formula — and a [MathFonts] table; the output is a [HList], ready to
+//! place.  Nothing here reads tokens, and nothing here knows about
+//! `\mathcode`, `\delimiter` or the interpreter's eqtb.
+//!
+//! # Example
+//!
+//! A formula is a list of items; the classes decide the space between them,
+//! and the styles decide the sizes:
+//!
+//! ```
+//! use prelum_math::{Class, Style};
+//!
+//! // A superscript of text style is script size; a numerator is not.
+//! assert_eq!(Style::Text.sup(), Style::Script);
+//! assert_eq!(Style::Display.num(), Style::Text);
+//!
+//! // The classes are the rows and columns of the spacing table.
+//! assert_eq!(Class::Bin as u8, 2);
+//! ```
+//!
+//! [HList]: prelum_box::HList
+
+pub mod atom;
+pub mod convert;
+pub mod fonts;
+pub mod style;
+
+pub use atom::{Atom, Class, Item, MathChar, Nucleus};
+pub use convert::{mlist_to_hlist, Spacing};
+pub use fonts::{Families, MathFonts};
+pub use style::{Size, Style};

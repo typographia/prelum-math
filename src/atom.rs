@@ -1,0 +1,101 @@
+//! The math list: atoms, their classes and the other items between them.
+//!
+//! Reference: the eight noad types (tex.web:13446), `math_type` and
+//! `nucleus` (tex.web:13505) and the nodes that may stand in an mlist
+//! (tex.web:14351).
+
+use prelum_box::{Glue, Node, Scaled};
+
+/// The eight classes an atom can have (tex.web:13446).
+///
+/// The order is the order of the rows and columns of the spacing table, so a
+/// class is also its index.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Class {
+    /// An ordinary symbol: a letter or a digit.
+    Ord = 0,
+    /// A large operator: `\sum`, `\int`.
+    Op = 1,
+    /// A binary operator: `+`, `-`.
+    Bin = 2,
+    /// A relation: `=`, `\le`.
+    Rel = 3,
+    /// An opening delimiter.
+    Open = 4,
+    /// A closing delimiter.
+    Close = 5,
+    /// Punctuation: `,`, `;`.
+    Punct = 6,
+    /// Inner material: a fraction, a `\left...\right` group.
+    Inner = 7,
+}
+
+/// A math character: a family and a character code.
+///
+/// The class is not here.  In TeX it is the `type` of the noad that holds the
+/// character, which is why `\mathord`, `\mathbin` and the rest differ only
+/// in that field while the character itself is unchanged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MathChar {
+    /// The font family, 0..=15.
+    pub family: u8,
+    /// The character code.
+    pub ch: u32,
+}
+
+impl MathChar {
+    /// A math character of the given family and code.
+    #[must_use]
+    pub const fn new(family: u8, ch: u32) -> MathChar {
+        MathChar { family, ch }
+    }
+}
+
+/// What an atom is made of (tex.web:13505).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Nucleus {
+    /// A character, set in the family's font.
+    Char(MathChar),
+    /// A node the caller has already built, such as an `\hbox`.
+    Node(Node),
+    /// Nothing: `{}` in a formula.
+    Empty,
+}
+
+/// An atom: a class and a nucleus.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Atom {
+    /// The class, which decides the space in front of the atom.
+    pub class: Class,
+    /// What the atom is made of.
+    pub nucleus: Nucleus,
+}
+
+impl Atom {
+    /// An atom of the given class and nucleus.
+    #[must_use]
+    pub fn new(class: Class, nucleus: Nucleus) -> Atom {
+        Atom { class, nucleus }
+    }
+}
+
+/// One item of a math list.
+///
+/// The list is what a formula is scanned into; it is not a list of nodes.
+/// [`mlist_to_hlist`](crate::mlist_to_hlist) turns it into one.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Item {
+    /// An atom.
+    Atom(Atom),
+    /// A style change, such as `\displaystyle`.
+    Style(crate::Style),
+    /// Glue in math units.
+    MuGlue(Glue),
+    /// A kern in math units.
+    MuKern(Scaled),
+    /// A kern in scaled points.
+    Kern(Scaled),
+    /// A penalty.
+    Penalty(i32),
+}
