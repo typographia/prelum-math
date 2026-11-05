@@ -4,7 +4,7 @@
 
 use prelum_box::Node;
 use prelum_font_tfm::Tfm;
-use prelum_math::{render, Class, Error, Formula, Item, MathChar, Nucleus, Style};
+use prelum_math::{render, Class, Error, Formula, Item, MathChar, Nucleus, Script, Style};
 
 fn put16(b: &mut [u8], at: usize, v: u16) {
     b[at..at + 2].copy_from_slice(&v.to_be_bytes());
@@ -113,15 +113,11 @@ fn rule_success_a_letter_takes_the_current_family() {
 
     // The switch ends with the group.
     let items = parse(r"{\bf x}y");
-    match &items[0] {
-        Item::Group { items, .. } => {
-            assert_eq!(
-                atom(&items[0]),
-                (Class::Ord, MathChar::new(6, u32::from(b'x')))
-            );
-        }
-        _ => panic!("the braces are a group"),
-    }
+    let inner = group(&items[0]);
+    assert_eq!(
+        atom(&inner[0]),
+        (Class::Ord, MathChar::new(6, u32::from(b'x')))
+    );
     assert_eq!(
         atom(&items[1]),
         (Class::Ord, MathChar::new(1, u32::from(b'y')))
@@ -138,11 +134,24 @@ fn rule_success_a_letter_takes_the_current_family() {
     );
 }
 
+/// The items inside a group atom.
+fn group(item: &Item) -> &[Item] {
+    match item {
+        Item::Atom(atom) => match &atom.nucleus {
+            Nucleus::List(items) => items,
+            _ => panic!("not a group"),
+        },
+        _ => panic!("not an atom"),
+    }
+}
+
 /// The first atom of a formula, looking through a group.
 fn first_atom(tex: &str) -> (Class, MathChar) {
     let items = parse(tex);
     match &items[0] {
-        Item::Group { items, .. } => atom(&items[0]),
+        Item::Atom(nucleus) if matches!(nucleus.nucleus, Nucleus::List(_)) => {
+            atom(&group(&items[0])[0])
+        }
         other => atom(other),
     }
 }
@@ -153,15 +162,15 @@ fn first_atom(tex: &str) -> (Class, MathChar) {
 fn rule_success_a_group_is_a_list_of_its_own() {
     let items = parse("a{+}b");
     assert_eq!(items.len(), 3);
-    assert!(matches!(&items[1], Item::Group { items, .. } if items.len() == 1));
+    assert_eq!(group(&items[1]).len(), 1);
 }
 
 #[test]
 fn rule_success_a_class_command_changes_the_class() {
     let items = parse(r"\mathbin{+}\mathord-");
     match &items[0] {
-        Item::Group { class, .. } => assert_eq!(*class, Class::Bin),
-        _ => panic!("a group"),
+        Item::Atom(atom) => assert_eq!(atom.class, Class::Bin),
+        _ => panic!("an atom"),
     }
     assert_eq!(atom(&items[1]).0, Class::Ord);
 }
@@ -198,14 +207,50 @@ fn a_unicode_character_is_read_as_the_command_it_stands_for() {
     assert_eq!(atom(&times[0]), (Class::Bin, MathChar::new(2, 2)));
 }
 
+// ---------------------------------------------------------------- scripts
+
+#[test]
+fn a_script_group_is_a_list_of_its_own() {
+    let items = parse("x^{a+b}");
+    let [Item::Atom(scripted)] = items.as_slice() else {
+        panic!("one atom carries the script");
+    };
+    let Some(Script::List(inner)) = &scripted.sup else {
+        panic!("the script is a group");
+    };
+    assert_eq!(inner.len(), 3);
+    assert_eq!(atom(&inner[0]).1.ch, u32::from(b'a'));
+}
+
+#[test]
+fn a_script_without_a_field_is_an_error() {
+    assert!(matches!(
+        Formula::parse("x^"),
+        Err(Error::MissingArgument {
+            what: "superscript",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_class_command_in_a_script_is_an_error() {
+    // A field has no class: the class describes how an atom sits in the
+    // list, and a script does not sit in it.
+    assert!(matches!(
+        Formula::parse(r"x^\mathbin{+}"),
+        Err(Error::Unsupported { .. })
+    ));
+}
+
 // ---------------------------------------------------------------- errors
 
 #[test]
 fn rule_success_an_unsupported_construct_is_an_error() {
     assert!(matches!(
-        Formula::parse("x^2"),
+        Formula::parse(r"\sqrt{x}"),
         Err(Error::Unsupported {
-            what: "scripts",
+            what: "radicals",
             ..
         })
     ));
@@ -248,5 +293,5 @@ fn render_sets_the_formula_the_way_the_list_does() {
     assert_eq!(inline.list.len(), display.list.len());
 
     // A formula that does not parse does not set.
-    assert!(render("a^2", false, &fonts).is_err());
+    assert!(render(r"\frac{1}{2}", false, &fonts).is_err());
 }

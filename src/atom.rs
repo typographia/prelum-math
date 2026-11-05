@@ -57,26 +57,56 @@ impl MathChar {
 pub enum Nucleus {
     /// A character, set in the family's font.
     Char(MathChar),
+    /// A braced group: a math list of its own, set at the style the atom is
+    /// used in (tex.web:13505, `sub_mlist`).
+    List(Vec<Item>),
     /// A node the caller has already built, such as an `\hbox`.
     Node(Node),
     /// Nothing: `{}` in a formula.
     Empty,
 }
 
-/// An atom: a class and a nucleus.
+/// A field attached by `^` or `_` (tex.web:13505, `supscr` and `subscr`).
+///
+/// A script is not a box yet: it is set at the script style of the atom it
+/// belongs to, which is only known when the list is converted.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Script {
+    /// A single character.
+    Char(MathChar),
+    /// A braced group, set at the script's style.
+    List(Vec<Item>),
+}
+
+/// An atom: a class, a nucleus and the scripts attached to it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Atom {
     /// The class, which decides the space in front of the atom.
     pub class: Class,
     /// What the atom is made of.
     pub nucleus: Nucleus,
+    /// The field attached with `_`, if any.
+    pub sub: Option<Script>,
+    /// The field attached with `^`, if any.
+    pub sup: Option<Script>,
 }
 
 impl Atom {
-    /// An atom of the given class and nucleus.
+    /// An atom of the given class and nucleus, with no scripts.
     #[must_use]
     pub fn new(class: Class, nucleus: Nucleus) -> Atom {
-        Atom { class, nucleus }
+        Atom {
+            class,
+            nucleus,
+            sub: None,
+            sup: None,
+        }
+    }
+
+    /// Whether a subscript or a superscript is attached.
+    #[must_use]
+    pub fn has_scripts(&self) -> bool {
+        self.sub.is_some() || self.sup.is_some()
     }
 }
 
@@ -98,13 +128,4 @@ pub enum Item {
     Kern(Scaled),
     /// A penalty.
     Penalty(i32),
-    /// A braced group: laid out on its own and placed as one atom
-    /// (tex.web:13505, `sub_box`).  The class is the one a class command
-    /// gave it, ordinary by default.
-    Group {
-        /// The items inside the braces.
-        items: Vec<Item>,
-        /// The class the group is placed with.
-        class: Class,
-    },
 }

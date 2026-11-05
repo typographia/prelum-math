@@ -7,11 +7,11 @@
 //!
 //! The parser is small on purpose.  It reads what a formula is made of --
 //! characters, the commands plain TeX gives a math code to, braced groups,
-//! the class and family commands, the spacing commands and the four style
-//! commands -- and refuses the rest with [`Error::Unsupported`] rather than
-//! guessing.  Scripts, fractions, radicals, delimiters and text in math are
-//! the next slices; a caller that meets one gets an error with its position,
-//! not a wrong picture.
+//! scripts, the class and family commands, the spacing commands and the four
+//! style commands -- and refuses the rest with [`Error::Unsupported`] rather
+//! than guessing.  Fractions, radicals, delimiters and text in math are the
+//! next slices; a caller that meets one gets an error with its position, not
+//! a wrong picture.
 //!
 //! # Example
 //!
@@ -30,8 +30,8 @@ use core::fmt;
 
 use prelum_box::{Glue, HList};
 
-use crate::atom::{Atom, Class, Item, MathChar, Nucleus};
-use crate::convert::{mlist_to_hlist, Spacing};
+use crate::atom::{Atom, Class, Item, MathChar, Nucleus, Script};
+use crate::convert::{mlist_to_hlist, Parameters};
 use crate::fonts::MathFonts;
 use crate::style::Style;
 use crate::symbols;
@@ -71,6 +71,13 @@ pub enum Error {
         /// The byte offset where the input ended.
         at: usize,
     },
+    /// A second `^` or `_` on the same atom.
+    DoubleScript {
+        /// `"superscript"` or `"subscript"`.
+        which: &'static str,
+        /// The byte offset of the second marker.
+        at: usize,
+    },
 }
 
 impl fmt::Display for Error {
@@ -86,6 +93,9 @@ impl fmt::Display for Error {
                 write!(f, "{what} needs an argument (at byte {at})")
             }
             Error::Unbalanced { at } => write!(f, "unbalanced brace (at byte {at})"),
+            Error::DoubleScript { which, at } => {
+                write!(f, "double {which} (at byte {at})")
+            }
         }
     }
 }
@@ -116,16 +126,16 @@ impl Formula {
         &self.items
     }
 
-    /// Set the formula in `style`, with plain TeX's spacing.
+    /// Set the formula in `style`, with plain TeX's parameters.
     #[must_use]
     pub fn layout(&self, style: Style, fonts: &impl MathFonts) -> HList {
-        self.layout_with(style, fonts, &Spacing::PLAIN)
+        self.layout_with(style, fonts, &Parameters::PLAIN)
     }
 
-    /// The same, with the spacing the caller supplies.
+    /// The same, with the parameters the caller supplies.
     #[must_use]
-    pub fn layout_with(&self, style: Style, fonts: &impl MathFonts, spacing: &Spacing) -> HList {
-        mlist_to_hlist(&self.items, style, fonts, spacing)
+    pub fn layout_with(&self, style: Style, fonts: &impl MathFonts, params: &Parameters) -> HList {
+        mlist_to_hlist(&self.items, style, fonts, params)
     }
 }
 
@@ -175,17 +185,15 @@ impl Parser<'_> {
                 b'{' => {
                     self.at += 1;
                     let inner = self.list(Some(b'}'))?;
-                    items.push(Item::Group {
-                        items: inner,
-                        class: Class::Ord,
-                    });
+                    items.push(Item::Atom(Atom::new(Class::Ord, Nucleus::List(inner))));
+                    self.scripts(&mut items)?;
                 }
                 b'}' => return Err(Error::Unbalanced { at: self.at }),
+                // A script with nothing in front of it gets a dummy atom, as
+                // `{}^2` does (tex.web:22197).
                 b'^' | b'_' => {
-                    return Err(Error::Unsupported {
-                        what: "scripts",
-                        at: self.at,
-                    });
+                    items.push(Item::Atom(Atom::new(Class::Ord, Nucleus::Empty)));
+                    self.scripts(&mut items)?;
                 }
                 b'&' => {
                     return Err(Error::Unsupported {
@@ -203,9 +211,13 @@ impl Parser<'_> {
                 b'\\' => {
                     if let Some(item) = self.command()? {
                         items.push(item);
+                        self.scripts(&mut items)?;
                     }
                 }
-                _ => items.push(self.character()?),
+                _ => {
+                    items.push(self.character()?);
+                    self.scripts(&mut items)?;
+                }
             }
         }
     }
@@ -225,6 +237,72 @@ impl Parser<'_> {
             self.at += 1;
             if byte == b'\n' {
                 break;
+            }
+        }
+    }
+
+    /// Attach the `^` and `_` fields that follow the last item.
+    ///
+    /// TeX attaches a script to the noad at the tail of the list, and makes a
+    /// dummy one when the tail is not a noad (tex.web:22183).  A second
+    /// marker for the same slot is "Double superscript" there and an error
+    /// here.
+    fn scripts(&mut self, items: &mut Vec<Item>) -> Result<(), Error> {
+        loop {
+            self.space();
+            let Some(marker) = self.peek() else {
+                return Ok(());
+            };
+            let superscript = match marker {
+                b'^' => true,
+                b'_' => false,
+                _ => return Ok(()),
+            };
+            let at = self.at;
+            self.at += 1;
+            let which = if superscript {
+                "superscript"
+            } else {
+                "subscript"
+            };
+            let field = self.script_field(which)?;
+            if !matches!(items.last(), Some(Item::Atom(_))) {
+                items.push(Item::Atom(Atom::new(Class::Ord, Nucleus::Empty)));
+            }
+            let Some(Item::Atom(atom)) = items.last_mut() else {
+                unreachable!("the last item was made an atom");
+            };
+            let slot = if superscript {
+                &mut atom.sup
+            } else {
+                &mut atom.sub
+            };
+            if slot.is_some() {
+                return Err(Error::DoubleScript { which, at });
+            }
+            *slot = Some(field);
+        }
+    }
+
+    /// One script field: a braced group, a character, or a command that is a
+    /// character (tex.web:21884, `scan_math`).
+    fn script_field(&mut self, what: &'static str) -> Result<Script, Error> {
+        self.space();
+        let at = self.at;
+        match self.peek() {
+            None => Err(Error::MissingArgument { what, at }),
+            Some(b'{') => {
+                self.at += 1;
+                Ok(Script::List(self.list(Some(b'}'))?))
+            }
+            Some(b'^' | b'_' | b'}') => Err(Error::MissingArgument { what, at }),
+            Some(b'\\') => {
+                let item = self.command()?.ok_or(Error::MissingArgument { what, at })?;
+                field_of(item, at)
+            }
+            Some(_) => {
+                let item = self.character()?;
+                field_of(item, at)
             }
         }
     }
@@ -443,10 +521,7 @@ impl Parser<'_> {
             Some(b'{') => {
                 self.at += 1;
                 let items = self.list(Some(b'}'))?;
-                Ok(Item::Group {
-                    items,
-                    class: Class::Ord,
-                })
+                Ok(Item::Atom(Atom::new(Class::Ord, Nucleus::List(items))))
             }
             Some(b'\\') => self.command()?.ok_or(Error::MissingArgument { what, at }),
             Some(_) => self.character(),
@@ -458,7 +533,6 @@ impl Parser<'_> {
         let mut item = self.argument("a class command")?;
         match &mut item {
             Item::Atom(atom) => atom.class = class,
-            Item::Group { class: group, .. } => *group = class,
             _ => {
                 return Err(Error::Unsupported {
                     what: "the class of a spacing item",
@@ -482,6 +556,34 @@ impl Parser<'_> {
     fn switch_family(&mut self, family: u8) -> Result<Option<Item>, Error> {
         self.family = Some(family);
         Ok(None)
+    }
+}
+
+/// The script field an item makes, or why it cannot be one.
+///
+/// A script has no class of its own: `\mathbin` and the rest describe how an
+/// atom sits in the list, and a field is not in the list.
+fn field_of(item: Item, at: usize) -> Result<Script, Error> {
+    let Item::Atom(atom) = item else {
+        return Err(Error::Unsupported {
+            what: "a spacing command in a script",
+            at,
+        });
+    };
+    if atom.class != Class::Ord || atom.has_scripts() {
+        return Err(Error::Unsupported {
+            what: "a class command in a script",
+            at,
+        });
+    }
+    match atom.nucleus {
+        Nucleus::Char(ch) => Ok(Script::Char(ch)),
+        Nucleus::List(items) => Ok(Script::List(items)),
+        Nucleus::Empty => Ok(Script::List(Vec::new())),
+        Nucleus::Node(_) => Err(Error::Unsupported {
+            what: "a node in a script",
+            at,
+        }),
     }
 }
 

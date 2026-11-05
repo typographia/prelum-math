@@ -3,38 +3,43 @@
 //! Reference: the two passes of `mlist_to_hlist` (tex.web:14256), the
 //! bin-to-ord rewrite (tex.web:14356), the spacing string (tex.web:15062),
 //! @<Append inter-element spacing@> (tex.web:15073), `math_glue`
-//! (tex.web:14098) and @<Create a character node@> (tex.web:14855).
+//! (tex.web:14098), @<Create a character node@> (tex.web:14855) and
+//! `make_scripts` (tex.web:14883).
 //!
 //! The first pass classifies the atoms — a binary operator where none can
 //! stand becomes ordinary — and the second walks the list, inserting the
 //! space the table asks for and turning every nucleus into nodes.
 
-use prelum_box::{Dimensions, Glue, Glyph, HList, Node, Order, Scaled, Target};
+use prelum_box::{Dimensions, Glue, Glyph, HList, Node, Order, Scaled, Target, VList, MAX_DIMEN};
 
-use crate::atom::{Atom, Class, Item, Nucleus};
+use crate::atom::{Atom, Class, Item, Nucleus, Script};
 use crate::fonts::MathFonts;
-use crate::style::Style;
+use crate::style::{Size, Style};
 
-/// The three math spacing parameters, in math units.
+/// The parameters a formula reads from the interpreter's eqtb.
 ///
-/// They are `\thinmuskip`, `\medmuskip` and `\thickmuskip`; the crate
-/// takes them as an argument because they live in the interpreter's eqtb.
+/// They are the three math skips and `\scriptspace`; everything else the
+/// conversion needs is a font parameter.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Spacing {
+pub struct Parameters {
     /// `\thinmuskip`.
     pub thin: Glue,
     /// `\medmuskip`.
     pub med: Glue,
     /// `\thickmuskip`.
     pub thick: Glue,
+    /// `\scriptspace`: the space added after a subscript or superscript.
+    pub script_space: Scaled,
 }
 
-impl Spacing {
-    /// Plain TeX's values: 3mu, 4mu plus 2mu minus 4mu, 5mu plus 5mu.
-    pub const PLAIN: Spacing = Spacing {
+impl Parameters {
+    /// Plain TeX's values: 3mu, 4mu plus 2mu minus 4mu, 5mu plus 5mu, and
+    /// half a point of script space.
+    pub const PLAIN: Parameters = Parameters {
         thin: Glue::new(3 * 65536, 0, 0),
         med: Glue::new(4 * 65536, 2 * 65536, 4 * 65536),
         thick: Glue::new(5 * 65536, 5 * 65536, 0),
+        script_space: 32768,
     };
 }
 
@@ -60,7 +65,7 @@ pub fn mlist_to_hlist(
     items: &[Item],
     style: Style,
     fonts: &impl MathFonts,
-    spacing: &Spacing,
+    params: &Parameters,
 ) -> HList {
     let classes = effective_classes(items);
     let mut list = Vec::new();
@@ -77,11 +82,15 @@ pub fn mlist_to_hlist(
                 let class = classes[next_atom];
                 next_atom += 1;
                 if let Some(left) = previous {
-                    if let Some(glue) = space_between(left, class, style, fonts, spacing) {
+                    if let Some(glue) = space_between(left, class, style, fonts, params) {
                         list.push(Node::Glue(glue));
                     }
                 }
-                append_nucleus(&mut list, atom, style, fonts);
+                let start = list.len();
+                let delta = append_nucleus(&mut list, atom, style, fonts, params);
+                if atom.has_scripts() {
+                    make_scripts(&mut list, start, atom, delta, style, fonts, params);
+                }
                 previous = Some(class);
             }
             // Anything that is not an atom is copied through and does not
@@ -90,17 +99,6 @@ pub fn mlist_to_hlist(
             Item::MuKern(kern) => list.push(Node::Kern(mu_mult(*kern, cur_mu(style, fonts)))),
             Item::Kern(kern) => list.push(Node::Kern(*kern)),
             Item::Penalty(value) => list.push(Node::Penalty(*value)),
-            Item::Group { items, .. } => {
-                let class = classes[next_atom];
-                next_atom += 1;
-                if let Some(left) = previous {
-                    if let Some(glue) = space_between(left, class, style, fonts, spacing) {
-                        list.push(Node::Glue(glue));
-                    }
-                }
-                list.push(Node::HList(mlist_to_hlist(items, style, fonts, spacing)));
-                previous = Some(class);
-            }
         }
     }
 
@@ -117,7 +115,6 @@ fn effective_classes(items: &[Item]) -> Vec<Class> {
         .iter()
         .filter_map(|item| match item {
             Item::Atom(atom) => Some(atom.class),
-            Item::Group { class, .. } => Some(*class),
             _ => None,
         })
         .collect();
@@ -153,46 +150,213 @@ fn space_between(
     right: Class,
     style: Style,
     fonts: &impl MathFonts,
-    spacing: &Spacing,
+    params: &Parameters,
 ) -> Option<Glue> {
     let conditional = !style.is_script_or_smaller();
     let glue = match digit(left, right) {
-        b'1' if conditional => spacing.thin.named(b"thinmuskip"),
-        b'2' => spacing.thin.named(b"thinmuskip"),
-        b'3' if conditional => spacing.med.named(b"medmuskip"),
-        b'4' if conditional => spacing.thick.named(b"thickmuskip"),
+        b'1' if conditional => params.thin.named(b"thinmuskip"),
+        b'2' => params.thin.named(b"thinmuskip"),
+        b'3' if conditional => params.med.named(b"medmuskip"),
+        b'4' if conditional => params.thick.named(b"thickmuskip"),
         _ => return None,
     };
     Some(math_glue(glue, cur_mu(style, fonts)))
 }
 
-/// Append the nodes of an atom's nucleus.
-fn append_nucleus(list: &mut Vec<Node>, atom: &Atom, style: Style, fonts: &impl MathFonts) {
+/// Append the nodes of an atom's nucleus and return the italic correction.
+///
+/// TeX keeps the correction for the scripts when there is a subscript
+/// (tex.web:14856): the kern is only put in the list when the subscript is
+/// absent, because a superscript must clear the subscript by the correction
+/// rather than follow the character by it.
+fn append_nucleus(
+    list: &mut Vec<Node>,
+    atom: &Atom,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Scaled {
     match &atom.nucleus {
-        Nucleus::Empty => {}
-        Nucleus::Node(node) => list.push(node.clone()),
+        Nucleus::Empty => 0,
+        Nucleus::Node(node) => {
+            list.push(node.clone());
+            0
+        }
+        Nucleus::List(items) => {
+            list.push(Node::HList(mlist_to_hlist(items, style, fonts, params)));
+            0
+        }
         Nucleus::Char(ch) => {
             let Some((id, tfm)) = fonts.font(style.size(), ch.family) else {
-                return;
+                return 0;
             };
             let Ok(code) = u16::try_from(ch.ch) else {
-                return;
+                return 0;
             };
             let Some(info) = tfm.char_info(code) else {
-                return;
+                return 0;
             };
             list.push(Node::Glyph(Glyph::new(
                 id,
                 ch.ch,
                 Dimensions::new(info.width, info.height, info.depth),
             )));
-            // The italic correction is a kern after the character.  TeX also
-            // uses it to move a subscript, which this slice does not have.
-            if info.italic != 0 {
+            if atom.sub.is_none() && info.italic != 0 {
                 list.push(Node::Kern(info.italic));
+                0
+            } else {
+                info.italic
             }
         }
     }
+}
+
+/// `make_scripts` (tex.web:14883): attach the sub- and superscript of `atom`
+/// to the nodes it just put in `list`, which start at `start`.
+///
+/// The script boxes are set at the script styles and shifted so that they
+/// clear the nucleus, each other, and the baseline.
+fn make_scripts(
+    list: &mut Vec<Node>,
+    start: usize,
+    atom: &Atom,
+    delta: Scaled,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) {
+    let body = list.split_off(start);
+
+    // The nucleus gives a minimum shift: a large box pushes its scripts out
+    // by its own height and depth (tex.web:14892).  A lone character gives
+    // none; the parameters decide.
+    let (mut shift_up, mut shift_down) = if is_character(&body) {
+        (0, 0)
+    } else {
+        let dims = HList::natural(&body);
+        let size = if style.code() < Style::Script.code() {
+            Size::Script
+        } else {
+            Size::ScriptScript
+        };
+        (
+            dims.height - symbol_param(fonts, size, SUP_DROP),
+            dims.depth + symbol_param(fonts, size, SUB_DROP),
+        )
+    };
+
+    let boxed = match (&atom.sub, &atom.sup) {
+        (Some(sub), None) => {
+            // The top of a subscript must not rise above four fifths of the
+            // x-height (tex.web:14919).
+            let mut x = clean_box(sub, style.sub(), fonts, params);
+            x.dims.width += params.script_space;
+            shift_down = shift_down.max(symbol_param(fonts, style.size(), SUB1));
+            let clearance =
+                x.dims.height - (symbol_param(fonts, style.size(), X_HEIGHT) * 4).abs() / 5;
+            shift_down = shift_down.max(clearance);
+            x.shift = shift_down;
+            Node::HList(x)
+        }
+        (None, Some(sup)) => {
+            // The bottom of a superscript must not fall below a quarter of
+            // the x-height (tex.web:14928).
+            let mut x = clean_box(sup, style.sup(), fonts, params);
+            x.dims.width += params.script_space;
+            let clearance = if style.is_cramped() {
+                symbol_param(fonts, style.size(), SUP3)
+            } else if style.code() < Style::Text.code() {
+                symbol_param(fonts, style.size(), SUP1)
+            } else {
+                symbol_param(fonts, style.size(), SUP2)
+            };
+            shift_up = shift_up.max(clearance);
+            let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
+            shift_up = shift_up.max(x.dims.depth + x_height.abs() / 4);
+            x.shift = -shift_up;
+            Node::HList(x)
+        }
+        (Some(sub), Some(sup)) => {
+            // The two scripts must clear each other by four rule thicknesses;
+            // if they do not, the subscript moves down and both move up
+            // (tex.web:14945).
+            let mut x = clean_box(sup, style.sup(), fonts, params);
+            let mut y = clean_box(sub, style.sub(), fonts, params);
+            x.dims.width += params.script_space;
+            y.dims.width += params.script_space;
+            shift_down = shift_down.max(symbol_param(fonts, style.size(), SUB2));
+            let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
+            let mut clearance =
+                4 * rule - ((shift_up - x.dims.depth) - (y.dims.height - shift_down));
+            if clearance > 0 {
+                shift_down += clearance;
+                let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
+                clearance = (x_height * 4).abs() / 5 - (shift_up - x.dims.depth);
+                if clearance > 0 {
+                    shift_up += clearance;
+                    shift_down -= clearance;
+                }
+            }
+            // The superscript sits `delta` to the right of the subscript,
+            // which is the character's italic correction (tex.web:14956).
+            x.shift = delta;
+            let gap = (shift_up - x.dims.depth) - (y.dims.height - shift_down);
+            let stack = vec![Node::HList(x), Node::Kern(gap), Node::HList(y)];
+            let mut v = VList::packed(stack, Target::Natural, MAX_DIMEN);
+            v.shift = shift_down;
+            Node::VList(v)
+        }
+        (None, None) => unreachable!("make_scripts is only called with a script"),
+    };
+
+    list.extend(body);
+    list.push(boxed);
+}
+
+/// `clean_box` (tex.web:14173): a script field set at `style`, with no shift.
+fn clean_box(field: &Script, style: Style, fonts: &impl MathFonts, params: &Parameters) -> HList {
+    match field {
+        Script::Char(ch) => {
+            let atom = Atom::new(Class::Ord, Nucleus::Char(*ch));
+            mlist_to_hlist(&[Item::Atom(atom)], style, fonts, params)
+        }
+        Script::List(items) => mlist_to_hlist(items, style, fonts, params),
+    }
+}
+
+/// Whether the nodes of a nucleus are a single character, which is what
+/// `is_char_node(p)` asks (tex.web:14887).
+fn is_character(nodes: &[Node]) -> bool {
+    matches!(nodes, [Node::Glyph(_)])
+}
+
+// The symbol font's parameters, by the number tex.web gives them; the
+// macro `mathsy(n)` reads fontdimen n, and `Tfm::param` counts from zero.
+const X_HEIGHT: usize = 4; // mathsy(5)
+const SUP1: usize = 12; // mathsy(13)
+const SUP2: usize = 13; // mathsy(14)
+const SUP3: usize = 14; // mathsy(15)
+const SUB1: usize = 15; // mathsy(16)
+const SUB2: usize = 16; // mathsy(17)
+const SUP_DROP: usize = 17; // mathsy(18)
+const SUB_DROP: usize = 18; // mathsy(19)
+const RULE_THICKNESS: usize = 7; // mathex(8)
+
+/// A math-symbol parameter: family two at `size` (tex.web:13816).
+fn symbol_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
+    fonts
+        .font(size, 2)
+        .and_then(|(_, tfm)| tfm.param(index))
+        .unwrap_or(0)
+}
+
+/// A math-extension parameter: family three at the current size
+/// (tex.web:13841).
+fn extension_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
+    fonts
+        .font(size, 3)
+        .and_then(|(_, tfm)| tfm.param(index))
+        .unwrap_or(0)
 }
 
 /// `cur_mu` (tex.web:13864): one math unit, in scaled points.
@@ -201,11 +365,7 @@ fn append_nucleus(list: &mut Vec<Node>, atom: &Atom, style: Style, fonts: &impl 
 /// symbol font — family 2 — at the current size.  A slot that holds the null
 /// font has no parameters, so the unit is zero, as it is in TeX.
 fn cur_mu(style: Style, fonts: &impl MathFonts) -> Scaled {
-    let quad = fonts
-        .font(style.size(), 2)
-        .and_then(|(_, tfm)| tfm.param(6))
-        .unwrap_or(0);
-    quad / 18
+    symbol_param(fonts, style.size(), 6) / 18
 }
 
 /// `math_glue` (tex.web:14098): a glue in math units becomes scaled points.

@@ -36,8 +36,8 @@ pub mod parse;
 pub mod style;
 mod symbols;
 
-pub use atom::{Atom, Class, Item, MathChar, Nucleus};
-pub use convert::{mlist_to_hlist, Spacing};
+pub use atom::{Atom, Class, Item, MathChar, Nucleus, Script};
+pub use convert::{mlist_to_hlist, Parameters};
 pub use fonts::{Families, MathFonts};
 pub use parse::{render, Error, Formula};
 pub use style::{Size, Style};
