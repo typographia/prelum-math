@@ -1,0 +1,580 @@
+//! A formula string to a math list: the standalone front door.
+//!
+//! KaTeX and MathJax take an expression and return something drawable; a
+//! Markdown renderer hands them the text between `$...$` and gets a result.
+//! This is the same door for Prelum: [`Formula::parse`] reads the expression,
+//! [`Formula::layout`] sets it, and [`render`] does both in one call.
+//!
+//! The parser is small on purpose.  It reads what a formula is made of --
+//! characters, the commands plain TeX gives a math code to, braced groups,
+//! the class and family commands, the spacing commands and the four style
+//! commands -- and refuses the rest with [`Error::Unsupported`] rather than
+//! guessing.  Scripts, fractions, radicals, delimiters and text in math are
+//! the next slices; a caller that meets one gets an error with its position,
+//! not a wrong picture.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use prelum_math::{render, Families};
+//!
+//! # fn fonts() -> Families<'static> { unimplemented!() }
+//! let formula = render(r"\alpha + \beta", false, &fonts()).unwrap();
+//! ```
+//!
+//! The output is an [`HList`](prelum_box::HList): the caller decides where it
+//! goes, which is what lets the same formula be a paragraph, an SVG element
+//! or a test fixture.
+
+use core::fmt;
+
+use prelum_box::{Glue, HList};
+
+use crate::atom::{Atom, Class, Item, MathChar, Nucleus};
+use crate::convert::{mlist_to_hlist, Spacing};
+use crate::fonts::MathFonts;
+use crate::style::Style;
+use crate::symbols;
+
+/// A formula, read and ready to be set.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Formula {
+    items: Vec<Item>,
+}
+
+/// Why a formula could not be read.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Error {
+    /// A control sequence the crate does not know.
+    UnknownCommand {
+        /// The name, with its backslash.
+        name: String,
+        /// The byte offset of the backslash.
+        at: usize,
+    },
+    /// A construct the crate does not implement yet.
+    Unsupported {
+        /// What it is, in the words a message uses.
+        what: &'static str,
+        /// The byte offset where it starts.
+        at: usize,
+    },
+    /// A command that needs an argument and has none.
+    MissingArgument {
+        /// What was being read.
+        what: &'static str,
+        /// The byte offset where the argument should be.
+        at: usize,
+    },
+    /// A `{` without its `}`.
+    Unbalanced {
+        /// The byte offset where the input ended.
+        at: usize,
+    },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::UnknownCommand { name, at } => {
+                write!(f, "unknown math command {name} at byte {at}")
+            }
+            Error::Unsupported { what, at } => {
+                write!(f, "{what} is not implemented in math (at byte {at})")
+            }
+            Error::MissingArgument { what, at } => {
+                write!(f, "{what} needs an argument (at byte {at})")
+            }
+            Error::Unbalanced { at } => write!(f, "unbalanced brace (at byte {at})"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl Formula {
+    /// Read a formula.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a command the crate does not know, on a construct it does not
+    /// implement, or on a brace that does not balance.
+    pub fn parse(tex: &str) -> Result<Formula, Error> {
+        let mut parser = Parser {
+            source: tex.as_bytes(),
+            at: 0,
+            family: None,
+        };
+        Ok(Formula {
+            items: parser.list(None)?,
+        })
+    }
+
+    /// The items the formula was read into.
+    #[must_use]
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    /// Set the formula in `style`, with plain TeX's spacing.
+    #[must_use]
+    pub fn layout(&self, style: Style, fonts: &impl MathFonts) -> HList {
+        self.layout_with(style, fonts, &Spacing::PLAIN)
+    }
+
+    /// The same, with the spacing the caller supplies.
+    #[must_use]
+    pub fn layout_with(&self, style: Style, fonts: &impl MathFonts, spacing: &Spacing) -> HList {
+        mlist_to_hlist(&self.items, style, fonts, spacing)
+    }
+}
+
+/// Read and set a formula in one call.
+///
+/// `display` selects display style (a formula on its own line) rather than
+/// text style, the same distinction KaTeX's `displayMode` makes.
+///
+/// # Errors
+///
+/// As [`Formula::parse`].
+pub fn render(tex: &str, display: bool, fonts: &impl MathFonts) -> Result<HList, Error> {
+    let style = if display { Style::Display } else { Style::Text };
+    Ok(Formula::parse(tex)?.layout(style, fonts))
+}
+
+/// A formula being read.
+struct Parser<'a> {
+    source: &'a [u8],
+    at: usize,
+    /// The family a variable character is set in, when a family switch said.
+    /// `None` means the math code's own family.
+    family: Option<u8>,
+}
+
+impl Parser<'_> {
+    /// The items up to `terminator`, which is consumed when it is there.
+    fn list(&mut self, terminator: Option<u8>) -> Result<Vec<Item>, Error> {
+        // A family switch lasts to the end of its group, so the list saves
+        // the one it inherited and puts it back before it returns.
+        let family = self.family;
+        let mut items = Vec::new();
+        loop {
+            self.space();
+            let Some(byte) = self.peek() else {
+                return match terminator {
+                    Some(_) => Err(Error::Unbalanced { at: self.at }),
+                    None => Ok(items),
+                };
+            };
+            if Some(byte) == terminator {
+                self.at += 1;
+                self.family = family;
+                return Ok(items);
+            }
+            match byte {
+                b'{' => {
+                    self.at += 1;
+                    let inner = self.list(Some(b'}'))?;
+                    items.push(Item::Group {
+                        items: inner,
+                        class: Class::Ord,
+                    });
+                }
+                b'}' => return Err(Error::Unbalanced { at: self.at }),
+                b'^' | b'_' => {
+                    return Err(Error::Unsupported {
+                        what: "scripts",
+                        at: self.at,
+                    });
+                }
+                b'&' => {
+                    return Err(Error::Unsupported {
+                        what: "alignment",
+                        at: self.at,
+                    });
+                }
+                b'$' => {
+                    return Err(Error::Unsupported {
+                        what: "math shift",
+                        at: self.at,
+                    });
+                }
+                b'%' => self.comment(),
+                b'\\' => {
+                    if let Some(item) = self.command()? {
+                        items.push(item);
+                    }
+                }
+                _ => items.push(self.character()?),
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.source.get(self.at).copied()
+    }
+
+    fn space(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            self.at += 1;
+        }
+    }
+
+    fn comment(&mut self) {
+        while let Some(byte) = self.peek() {
+            self.at += 1;
+            if byte == b'\n' {
+                break;
+            }
+        }
+    }
+
+    /// One character, which is a math char through its code.
+    fn character(&mut self) -> Result<Item, Error> {
+        let at = self.at;
+        let byte = self.peek().ok_or(Error::MissingArgument {
+            what: "a character",
+            at,
+        })?;
+        if byte >= 0x80 {
+            return self.unicode(at);
+        }
+        self.at += 1;
+        let (class, family, ch) = self.math_code(byte, at)?;
+        Ok(Item::Atom(Atom::new(
+            class,
+            Nucleus::Char(MathChar::new(family, ch)),
+        )))
+    }
+
+    /// The class, family and character a byte has.
+    ///
+    /// A letter and a digit are variable atoms: their family is the one a
+    /// switch chose, or the one the math code gives.  Every other character
+    /// keeps its code's family.
+    fn math_code(&self, byte: u8, at: usize) -> Result<(Class, u8, u32), Error> {
+        if let Some((_, raw)) = symbols::ASCII.iter().find(|(ch, _)| *ch == byte) {
+            return decode(*raw, at);
+        }
+        if byte.is_ascii_alphabetic() {
+            return Ok((Class::Ord, self.family.unwrap_or(1), u32::from(byte)));
+        }
+        if byte.is_ascii_digit() {
+            return Ok((Class::Ord, self.family.unwrap_or(0), u32::from(byte)));
+        }
+        if (0x21..=0x7E).contains(&byte) {
+            return Ok((Class::Ord, 0, u32::from(byte)));
+        }
+        Err(Error::Unsupported {
+            what: "character",
+            at,
+        })
+    }
+
+    /// One Unicode character, through the command it stands for.
+    fn unicode(&mut self, at: usize) -> Result<Item, Error> {
+        let text = core::str::from_utf8(&self.source[self.at..])
+            .map_err(|_| Error::Unsupported { what: "UTF-8", at })?;
+        let ch = text.chars().next().ok_or(Error::Unsupported {
+            what: "character",
+            at,
+        })?;
+        self.at += ch.len_utf8();
+        let name = UNICODE
+            .iter()
+            .find(|(known, _)| *known == ch)
+            .map(|(_, name)| *name)
+            .ok_or(Error::Unsupported {
+                what: "Unicode character",
+                at,
+            })?;
+        let (class, family, ch) = if name.len() == 1 {
+            self.math_code(name.as_bytes()[0], at)?
+        } else {
+            let raw = command_code(name).ok_or(Error::Unsupported {
+                what: "Unicode character",
+                at,
+            })?;
+            decode(raw, at)?
+        };
+        Ok(Item::Atom(Atom::new(
+            class,
+            Nucleus::Char(MathChar::new(family, ch)),
+        )))
+    }
+
+    /// A control sequence: a name or a single symbol.
+    fn command(&mut self) -> Result<Option<Item>, Error> {
+        let at = self.at;
+        self.at += 1;
+        let start = self.at;
+        while matches!(self.peek(), Some(byte) if byte.is_ascii_alphabetic()) {
+            self.at += 1;
+        }
+        if self.at == start {
+            let symbol = self.peek().ok_or(Error::MissingArgument {
+                what: "a command",
+                at,
+            })?;
+            self.at += 1;
+            return self.control_symbol(symbol, at);
+        }
+        let name = core::str::from_utf8(&self.source[start..self.at]).expect("ASCII");
+        match name {
+            "displaystyle" => Ok(Some(Item::Style(Style::Display))),
+            "textstyle" => Ok(Some(Item::Style(Style::Text))),
+            "scriptstyle" => Ok(Some(Item::Style(Style::Script))),
+            "scriptscriptstyle" => Ok(Some(Item::Style(Style::ScriptScript))),
+            "mathord" => self.with_class(Class::Ord, at).map(Some),
+            "mathop" => self.with_class(Class::Op, at).map(Some),
+            "mathbin" => self.with_class(Class::Bin, at).map(Some),
+            "mathrel" => self.with_class(Class::Rel, at).map(Some),
+            "mathopen" => self.with_class(Class::Open, at).map(Some),
+            "mathclose" => self.with_class(Class::Close, at).map(Some),
+            "mathpunct" => self.with_class(Class::Punct, at).map(Some),
+            "mathinner" => self.with_class(Class::Inner, at).map(Some),
+            "mathrm" => self.with_family(0).map(Some),
+            "mathit" => self.with_family(1).map(Some),
+            "mathcal" => self.with_family(2).map(Some),
+            "mathsf" => self.with_family(5).map(Some),
+            "mathbf" => self.with_family(6).map(Some),
+            "mathtt" => self.with_family(7).map(Some),
+            "rm" => self.switch_family(0),
+            "mit" => self.switch_family(1),
+            "cal" => self.switch_family(2),
+            "it" => self.switch_family(4),
+            "sf" => self.switch_family(5),
+            "bf" => self.switch_family(6),
+            "tt" => self.switch_family(7),
+            "quad" => Ok(Some(Item::MuGlue(Glue::new(18 * 65536, 0, 0)))),
+            "qquad" => Ok(Some(Item::MuGlue(Glue::new(36 * 65536, 0, 0)))),
+            "thinspace" => Ok(Some(Item::MuGlue(Glue::new(3 * 65536, 0, 0)))),
+            "medspace" => Ok(Some(Item::MuGlue(Glue::new(
+                4 * 65536,
+                2 * 65536,
+                4 * 65536,
+            )))),
+            "thickspace" => Ok(Some(Item::MuGlue(Glue::new(5 * 65536, 5 * 65536, 0)))),
+            "frac" | "dfrac" | "tfrac" | "binom" | "genfrac" | "over" | "atop" | "above" => {
+                Err(Error::Unsupported {
+                    what: "fractions",
+                    at,
+                })
+            }
+            "sqrt" => Err(Error::Unsupported {
+                what: "radicals",
+                at,
+            }),
+            "left" | "right" | "middle" => Err(Error::Unsupported {
+                what: "delimiters",
+                at,
+            }),
+            "text" | "mbox" | "hbox" | "vbox" | "textnormal" | "textrm" | "textbf" | "textit" => {
+                Err(Error::Unsupported {
+                    what: "text in math",
+                    at,
+                })
+            }
+            "overline" | "underline" | "hat" | "bar" | "vec" | "dot" | "ddot" | "tilde" => {
+                Err(Error::Unsupported {
+                    what: "accents",
+                    at,
+                })
+            }
+            "begin" | "end" => Err(Error::Unsupported {
+                what: "environments",
+                at,
+            }),
+            "limits" | "nolimits" => Err(Error::Unsupported { what: "limits", at }),
+            _ => {
+                let raw = command_code(name).ok_or_else(|| Error::UnknownCommand {
+                    name: format!("\\{name}"),
+                    at,
+                })?;
+                let (class, family, ch) = decode(raw, at)?;
+                Ok(Some(Item::Atom(Atom::new(
+                    class,
+                    Nucleus::Char(MathChar::new(family, ch)),
+                ))))
+            }
+        }
+    }
+
+    /// A control symbol: a spacing command, or one of the characters whose
+    /// math code stands for itself.
+    fn control_symbol(&mut self, symbol: u8, at: usize) -> Result<Option<Item>, Error> {
+        match symbol {
+            b'{' | b'}' | b'|' => {
+                let (class, family, ch) = self.math_code(symbol, at)?;
+                Ok(Some(Item::Atom(Atom::new(
+                    class,
+                    Nucleus::Char(MathChar::new(family, ch)),
+                ))))
+            }
+            b',' => Ok(Some(Item::MuGlue(Glue::new(3 * 65536, 0, 0)))),
+            b':' | b'>' => Ok(Some(Item::MuGlue(Glue::new(
+                4 * 65536,
+                2 * 65536,
+                4 * 65536,
+            )))),
+            b';' => Ok(Some(Item::MuGlue(Glue::new(5 * 65536, 5 * 65536, 0)))),
+            b'!' => Ok(Some(Item::MuKern(-3 * 65536))),
+            b' ' => Err(Error::Unsupported {
+                what: "control space",
+                at,
+            }),
+            b'\\' => Err(Error::Unsupported {
+                what: "line break",
+                at,
+            }),
+            _ => Err(Error::UnknownCommand {
+                name: format!("\\{}", char::from(symbol)),
+                at,
+            }),
+        }
+    }
+
+    /// One argument, a group or a single token.
+    fn argument(&mut self, what: &'static str) -> Result<Item, Error> {
+        self.space();
+        let at = self.at;
+        match self.peek() {
+            None => Err(Error::MissingArgument { what, at }),
+            Some(b'{') => {
+                self.at += 1;
+                let items = self.list(Some(b'}'))?;
+                Ok(Item::Group {
+                    items,
+                    class: Class::Ord,
+                })
+            }
+            Some(b'\\') => self.command()?.ok_or(Error::MissingArgument { what, at }),
+            Some(_) => self.character(),
+        }
+    }
+
+    /// A class command: its argument's class becomes `class`.
+    fn with_class(&mut self, class: Class, at: usize) -> Result<Item, Error> {
+        let mut item = self.argument("a class command")?;
+        match &mut item {
+            Item::Atom(atom) => atom.class = class,
+            Item::Group { class: group, .. } => *group = class,
+            _ => {
+                return Err(Error::Unsupported {
+                    what: "the class of a spacing item",
+                    at,
+                });
+            }
+        }
+        Ok(item)
+    }
+
+    /// A family command: its argument is read in `family`.
+    fn with_family(&mut self, family: u8) -> Result<Item, Error> {
+        let saved = self.family;
+        self.family = Some(family);
+        let item = self.argument("a family command");
+        self.family = saved;
+        item
+    }
+
+    /// A family switch: the rest of the group is read in `family`.
+    fn switch_family(&mut self, family: u8) -> Result<Option<Item>, Error> {
+        self.family = Some(family);
+        Ok(None)
+    }
+}
+
+/// The class, family and character a packed math code names.
+fn decode(raw: u16, at: usize) -> Result<(Class, u8, u32), Error> {
+    let class = match raw >> 12 {
+        0 | 7 => Class::Ord,
+        1 => Class::Op,
+        2 => Class::Bin,
+        3 => Class::Rel,
+        4 => Class::Open,
+        5 => Class::Close,
+        6 => Class::Punct,
+        _ => {
+            return Err(Error::Unsupported {
+                what: "active character",
+                at,
+            });
+        }
+    };
+    Ok((class, ((raw >> 8) & 0x0F) as u8, u32::from(raw & 0xFF)))
+}
+
+/// The math code of a command, if plain TeX gives it one.
+fn command_code(name: &str) -> Option<u16> {
+    symbols::COMMANDS
+        .binary_search_by(|(known, _)| (*known).cmp(name))
+        .ok()
+        .map(|index| symbols::COMMANDS[index].1)
+}
+
+/// The commands the common Unicode math characters stand for.
+///
+/// A Markdown author may write `α` instead of `\alpha`; the character is read
+/// as the command so that both spellings set the same glyph.
+const UNICODE: &[(char, &str)] = &[
+    ('α', "alpha"),
+    ('β', "beta"),
+    ('γ', "gamma"),
+    ('δ', "delta"),
+    ('ε', "epsilon"),
+    ('ζ', "zeta"),
+    ('η', "eta"),
+    ('θ', "theta"),
+    ('ι', "iota"),
+    ('κ', "kappa"),
+    ('λ', "lambda"),
+    ('μ', "mu"),
+    ('ν', "nu"),
+    ('ξ', "xi"),
+    ('π', "pi"),
+    ('ρ', "rho"),
+    ('σ', "sigma"),
+    ('τ', "tau"),
+    ('υ', "upsilon"),
+    ('φ', "phi"),
+    ('χ', "chi"),
+    ('ψ', "psi"),
+    ('ω', "omega"),
+    ('Γ', "Gamma"),
+    ('Δ', "Delta"),
+    ('Θ', "Theta"),
+    ('Λ', "Lambda"),
+    ('Ξ', "Xi"),
+    ('Π', "Pi"),
+    ('Σ', "Sigma"),
+    ('Υ', "Upsilon"),
+    ('Φ', "Phi"),
+    ('Ψ', "Psi"),
+    ('Ω', "Omega"),
+    ('±', "pm"),
+    ('×', "times"),
+    ('·', "cdot"),
+    ('÷', "div"),
+    ('≤', "le"),
+    ('≥', "ge"),
+    ('≠', "ne"),
+    ('≈', "approx"),
+    ('≡', "equiv"),
+    ('∞', "infty"),
+    ('→', "rightarrow"),
+    ('←', "leftarrow"),
+    ('↔', "leftrightarrow"),
+    ('∈', "in"),
+    ('⊂', "subset"),
+    ('∪', "cup"),
+    ('∩', "cap"),
+    ('∑', "sum"),
+    ('∏', "prod"),
+    ('∫', "int"),
+    ('∂', "partial"),
+    ('∇', "nabla"),
+    ('−', "-"),
+    ('⋅', "cdot"),
+    ('∘', "circ"),
+];

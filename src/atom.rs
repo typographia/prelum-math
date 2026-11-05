@@ -98,4 +98,13 @@ pub enum Item {
     Kern(Scaled),
     /// A penalty.
     Penalty(i32),
+    /// A braced group: laid out on its own and placed as one atom
+    /// (tex.web:13505, `sub_box`).  The class is the one a class command
+    /// gave it, ordinary by default.
+    Group {
+        /// The items inside the braces.
+        items: Vec<Item>,
+        /// The class the group is placed with.
+        class: Class,
+    },
 }

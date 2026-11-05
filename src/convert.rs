@@ -90,6 +90,17 @@ pub fn mlist_to_hlist(
             Item::MuKern(kern) => list.push(Node::Kern(mu_mult(*kern, cur_mu(style, fonts)))),
             Item::Kern(kern) => list.push(Node::Kern(*kern)),
             Item::Penalty(value) => list.push(Node::Penalty(*value)),
+            Item::Group { items, .. } => {
+                let class = classes[next_atom];
+                next_atom += 1;
+                if let Some(left) = previous {
+                    if let Some(glue) = space_between(left, class, style, fonts, spacing) {
+                        list.push(Node::Glue(glue));
+                    }
+                }
+                list.push(Node::HList(mlist_to_hlist(items, style, fonts, spacing)));
+                previous = Some(class);
+            }
         }
     }
 
@@ -106,6 +117,7 @@ fn effective_classes(items: &[Item]) -> Vec<Class> {
         .iter()
         .filter_map(|item| match item {
             Item::Atom(atom) => Some(atom.class),
+            Item::Group { class, .. } => Some(*class),
             _ => None,
         })
         .collect();

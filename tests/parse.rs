@@ -1,0 +1,252 @@
+//! The formula parser, and the one-call interface a Markdown renderer uses.
+//!
+//! Test names follow the obligations in spec/mathparse.allium.
+
+use prelum_box::Node;
+use prelum_font_tfm::Tfm;
+use prelum_math::{render, Class, Error, Formula, Item, MathChar, Nucleus, Style};
+
+fn put16(b: &mut [u8], at: usize, v: u16) {
+    b[at..at + 2].copy_from_slice(&v.to_be_bytes());
+}
+
+fn put32(b: &mut [u8], at: usize, v: u32) {
+    b[at..at + 4].copy_from_slice(&v.to_be_bytes());
+}
+
+/// A ten-point font of 128 characters, where `a` is half an em wide.
+fn font() -> Tfm {
+    let mut b = vec![0u8; 167 * 4];
+    for (i, v) in [167u16, 18, 0, 127, 2, 2, 2, 2, 0, 0, 0, 7]
+        .iter()
+        .enumerate()
+    {
+        put16(&mut b, i * 2, *v);
+    }
+    put32(&mut b, 28, 10 << 20);
+    let char_at = 96;
+    put32(&mut b, char_at + 97 * 4, 0x0111_0400);
+    let width_at = char_at + 128 * 4;
+    put32(&mut b, width_at + 4, 0x0008_0000);
+    let height_at = width_at + 2 * 4;
+    put32(&mut b, height_at + 4, 0x000C_0000);
+    let depth_at = height_at + 2 * 4;
+    put32(&mut b, depth_at + 4, 0x0004_0000);
+    let italic_at = depth_at + 2 * 4;
+    put32(&mut b, italic_at + 4, 0x0002_0000);
+    let param_at = italic_at + 2 * 4;
+    put32(&mut b, param_at + 6 * 4, 0x0010_0000);
+    Tfm::parse(&b).expect("the font is valid")
+}
+
+/// The math fonts of the test: the same metrics in every slot.
+fn fonts() -> prelum_math::Families<'static> {
+    let tfm: &'static Tfm = Box::leak(Box::new(font()));
+    let mut fonts = prelum_math::Families::new();
+    for size in [
+        prelum_math::Size::Text,
+        prelum_math::Size::Script,
+        prelum_math::Size::ScriptScript,
+    ] {
+        for family in 0..8 {
+            fonts.set(size, family, 7, tfm);
+        }
+    }
+    fonts
+}
+
+fn parse(tex: &str) -> Vec<Item> {
+    Formula::parse(tex)
+        .expect("the formula parses")
+        .items()
+        .to_vec()
+}
+
+fn atom(item: &Item) -> (Class, MathChar) {
+    match item {
+        Item::Atom(atom) => match atom.nucleus {
+            Nucleus::Char(ch) => (atom.class, ch),
+            _ => panic!("not a character atom"),
+        },
+        _ => panic!("not an atom"),
+    }
+}
+
+// ---------------------------------------------------------------- characters
+
+#[test]
+fn rule_success_a_character_is_read_by_its_math_code() {
+    let items = parse("A+1");
+    // A letter is family 1, the math italic font, whatever plain.tex says.
+    assert_eq!(
+        atom(&items[0]),
+        (Class::Ord, MathChar::new(1, u32::from(b'A')))
+    );
+    // `+` is a binary operator in family 0 (`\mathcode`\+="202B`).
+    assert_eq!(
+        atom(&items[1]),
+        (Class::Bin, MathChar::new(0, u32::from(b'+')))
+    );
+    // A digit is family 0.
+    assert_eq!(
+        atom(&items[2]),
+        (Class::Ord, MathChar::new(0, u32::from(b'1')))
+    );
+}
+
+#[test]
+fn rule_success_a_command_is_read_by_its_math_code() {
+    let items = parse(r"\alpha\pm\sum\le");
+    assert_eq!(atom(&items[0]), (Class::Ord, MathChar::new(1, 0x0B)));
+    assert_eq!(atom(&items[1]), (Class::Bin, MathChar::new(2, 6)));
+    assert_eq!(atom(&items[2]), (Class::Op, MathChar::new(3, 0x50)));
+    assert_eq!(atom(&items[3]), (Class::Rel, MathChar::new(2, 0x14)));
+}
+
+#[test]
+fn rule_success_a_letter_takes_the_current_family() {
+    let items = parse(r"\bf x");
+    assert_eq!(
+        atom(&items[0]),
+        (Class::Ord, MathChar::new(6, u32::from(b'x')))
+    );
+
+    // The switch ends with the group.
+    let items = parse(r"{\bf x}y");
+    match &items[0] {
+        Item::Group { items, .. } => {
+            assert_eq!(
+                atom(&items[0]),
+                (Class::Ord, MathChar::new(6, u32::from(b'x')))
+            );
+        }
+        _ => panic!("the braces are a group"),
+    }
+    assert_eq!(
+        atom(&items[1]),
+        (Class::Ord, MathChar::new(1, u32::from(b'y')))
+    );
+
+    // The argument form sets the family of what it reads.
+    assert_eq!(
+        first_atom(r"\mathrm{x}"),
+        (Class::Ord, MathChar::new(0, u32::from(b'x')))
+    );
+    assert_eq!(
+        first_atom(r"\mathbf{x}"),
+        (Class::Ord, MathChar::new(6, u32::from(b'x')))
+    );
+}
+
+/// The first atom of a formula, looking through a group.
+fn first_atom(tex: &str) -> (Class, MathChar) {
+    let items = parse(tex);
+    match &items[0] {
+        Item::Group { items, .. } => atom(&items[0]),
+        other => atom(other),
+    }
+}
+
+// ---------------------------------------------------------------- structure
+
+#[test]
+fn rule_success_a_group_is_a_list_of_its_own() {
+    let items = parse("a{+}b");
+    assert_eq!(items.len(), 3);
+    assert!(matches!(&items[1], Item::Group { items, .. } if items.len() == 1));
+}
+
+#[test]
+fn rule_success_a_class_command_changes_the_class() {
+    let items = parse(r"\mathbin{+}\mathord-");
+    match &items[0] {
+        Item::Group { class, .. } => assert_eq!(*class, Class::Bin),
+        _ => panic!("a group"),
+    }
+    assert_eq!(atom(&items[1]).0, Class::Ord);
+}
+
+#[test]
+fn rule_success_a_spacing_command_inserts_its_glue() {
+    let items = parse(r"\,a\!b\quad c");
+    assert!(matches!(items[0], Item::MuGlue(glue) if glue.width == 3 * 65536));
+    assert!(matches!(items[2], Item::MuKern(kern) if kern == -3 * 65536));
+    assert!(matches!(items[4], Item::MuGlue(glue) if glue.width == 18 * 65536));
+}
+
+#[test]
+fn rule_success_a_style_command_changes_the_style() {
+    let items = parse(r"\displaystyle\textstyle a");
+    assert_eq!(items[0], Item::Style(Style::Display));
+    assert_eq!(items[1], Item::Style(Style::Text));
+    assert!(matches!(items[2], Item::Atom(_)));
+}
+
+#[test]
+fn rule_success_a_comment_is_not_part_of_the_formula() {
+    let items = parse("a % this is ignored\nb");
+    assert_eq!(items.len(), 2);
+    assert_eq!(atom(&items[1]).1.ch, u32::from(b'b'));
+}
+
+#[test]
+fn a_unicode_character_is_read_as_the_command_it_stands_for() {
+    let command = parse(r"\alpha");
+    let unicode = parse("α");
+    assert_eq!(unicode, command);
+    let times = parse("×");
+    assert_eq!(atom(&times[0]), (Class::Bin, MathChar::new(2, 2)));
+}
+
+// ---------------------------------------------------------------- errors
+
+#[test]
+fn rule_success_an_unsupported_construct_is_an_error() {
+    assert!(matches!(
+        Formula::parse("x^2"),
+        Err(Error::Unsupported {
+            what: "scripts",
+            ..
+        })
+    ));
+    assert!(matches!(
+        Formula::parse(r"\frac{1}{2}"),
+        Err(Error::Unsupported {
+            what: "fractions",
+            ..
+        })
+    ));
+    assert!(matches!(
+        Formula::parse(r"\nosuchcommand"),
+        Err(Error::UnknownCommand { .. })
+    ));
+    assert!(matches!(
+        Formula::parse("{a"),
+        Err(Error::Unbalanced { .. })
+    ));
+}
+
+// ---------------------------------------------------------------- the front door
+
+#[test]
+fn render_sets_the_formula_the_way_the_list_does() {
+    let fonts = fonts();
+    let inline = render("a+a", false, &fonts).expect("the formula sets");
+    assert_eq!(
+        inline
+            .list
+            .iter()
+            .filter(|node| matches!(node, Node::Glue(_)))
+            .count(),
+        2,
+        "an ordinary atom and a binary operator take a medium space twice"
+    );
+
+    // Display style differs from text only in the style it starts in; with
+    // no scripts or fractions the nodes are the same shape.
+    let display = render("a+a", true, &fonts).expect("the formula sets");
+    assert_eq!(inline.list.len(), display.list.len());
+
+    // A formula that does not parse does not set.
+    assert!(render("a^2", false, &fonts).is_err());
+}

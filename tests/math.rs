@@ -95,6 +95,30 @@ fn glyphs(list: &[Node]) -> Vec<&prelum_box::Glyph> {
         .collect()
 }
 
+#[test]
+fn rule_success_a_group_is_laid_out_on_its_own() {
+    let items = [
+        atom(Class::Ord, b'a'),
+        Item::Group {
+            items: vec![atom(Class::Ord, b'a')],
+            class: Class::Bin,
+        },
+        atom(Class::Ord, b'a'),
+    ];
+    let nodes = set(&items, Style::Text);
+    let at = nodes
+        .iter()
+        .position(|node| matches!(node, Node::HList(_)))
+        .expect("the group is an hlist");
+    // It takes the space of a binary operator: medium before, thick after.
+    assert!(matches!(nodes[at - 1], Node::Glue(_)));
+    assert!(matches!(nodes[at + 1], Node::Glue(_)));
+    let Node::HList(inner) = &nodes[at] else {
+        unreachable!("the node was found as an hlist");
+    };
+    assert!(inner.list.iter().any(|node| matches!(node, Node::Glyph(_))));
+}
+
 // ------------------------------------------------------------- the nucleus
 
 #[test]
