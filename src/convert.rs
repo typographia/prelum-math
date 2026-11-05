@@ -32,6 +32,8 @@ pub struct Parameters {
     pub thick: Glue,
     /// `\scriptspace`: the space added after a subscript or superscript.
     pub script_space: Scaled,
+    /// `\nulldelimiterspace`: the width a missing delimiter takes.
+    pub null_delimiter_space: Scaled,
 }
 
 impl Parameters {
@@ -42,6 +44,7 @@ impl Parameters {
         med: Glue::new(4 * 65536, 2 * 65536, 4 * 65536),
         thick: Glue::new(5 * 65536, 5 * 65536, 0),
         script_space: 32768,
+        null_delimiter_space: 78_643,
     };
 }
 
@@ -190,6 +193,10 @@ fn append_nucleus(
         }
         Nucleus::Fraction(fraction) => {
             list.push(make_fraction(fraction, style, fonts, params));
+            0
+        }
+        Nucleus::Radical(body) => {
+            list.push(make_radical(body, style, fonts, params));
             0
         }
         Nucleus::Char(ch) => {
@@ -411,6 +418,54 @@ fn make_fraction(
     Node::VList(v)
 }
 
+/// `make_radical` (tex.web:14476): the body under a radical sign, with the
+/// rule across its top.
+///
+/// The clearance is a rule thickness plus a quarter of the x-height in
+/// display style and three quarters of a rule thickness otherwise.  The sign
+/// is chosen for the body's height plus that clearance, and the rule is as
+/// thick as the sign is tall, which is how the two line up.
+fn make_radical(body: &[Item], style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
+    let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
+    let mut x = clean_box_items(body, style.cramped(), fonts, params);
+    let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
+    let mut clearance = if style.code() < Style::Text.code() {
+        rule + (x_height * 4).abs() / 4
+    } else {
+        rule * 3 / 4
+    };
+    let mut sign = crate::delim::var_delimiter(
+        crate::delim::RADICAL,
+        style,
+        x.dims.height + x.dims.depth + clearance + rule,
+        fonts,
+        params,
+    );
+    let delta = sign.dims.depth - (x.dims.height + x.dims.depth + clearance);
+    if delta > 0 {
+        clearance += delta / 2;
+    }
+    sign.shift = -(x.dims.height + clearance);
+    let over = overbar(&mut x, clearance, sign.dims.height);
+    let packed = HList::packed(vec![Node::HList(sign), over], Target::Natural);
+    Node::HList(packed)
+}
+
+/// `overbar` (tex.web:13884): a rule over a box, with a kern of clearance
+/// under it and a thickness of space above it.
+fn overbar(body: &mut HList, clearance: Scaled, thickness: Scaled) -> Node {
+    let width = body.dims.width;
+    let list = vec![
+        Node::Kern(thickness),
+        Node::Rule(Rule::new(width, thickness, 0)),
+        Node::Kern(clearance),
+        Node::HList(body.clone()),
+    ];
+    let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
+    v.dims.width = width;
+    Node::VList(v)
+}
+
 /// `rebox` (tex.web:14072): a box widened or narrowed to `width`.
 fn rebox(mut boxed: HList, width: Scaled) -> HList {
     if boxed.dims.width == width {
@@ -466,10 +521,10 @@ const SUB2: usize = 16; // mathsy(17)
 const SUP_DROP: usize = 17; // mathsy(18)
 const SUB_DROP: usize = 18; // mathsy(19)
 const RULE_THICKNESS: usize = 7; // mathex(8)
-const AXIS_HEIGHT: usize = 21; // mathsy(22)
+pub(crate) const AXIS_HEIGHT: usize = 21; // mathsy(22)
 
 /// A math-symbol parameter: family two at `size` (tex.web:13816).
-fn symbol_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
+pub(crate) fn symbol_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
     fonts
         .font(size, 2)
         .and_then(|(_, tfm)| tfm.param(index))
@@ -478,7 +533,7 @@ fn symbol_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
 
 /// A math-extension parameter: family three at the current size
 /// (tex.web:13841).
-fn extension_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
+pub(crate) fn extension_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
     fonts
         .font(size, 3)
         .and_then(|(_, tfm)| tfm.param(index))

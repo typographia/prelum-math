@@ -592,8 +592,22 @@ impl Parser<'_> {
                 what: "fractions with delimiters",
                 at,
             }),
-            "sqrt" => Err(Error::Unsupported {
-                what: "radicals",
+            "sqrt" => {
+                self.space();
+                if self.peek() == Some(b'[') {
+                    return Err(Error::Unsupported {
+                        what: "a root with an index",
+                        at,
+                    });
+                }
+                let body = self.fraction_field("the body of a radical")?;
+                Ok(Some(Item::Atom(Atom::new(
+                    Class::Ord,
+                    Nucleus::Radical(body),
+                ))))
+            }
+            "radical" | "root" | "of" => Err(Error::Unsupported {
+                what: "a radical primitive",
                 at,
             }),
             "left" | "right" | "middle" => Err(Error::Unsupported {
@@ -776,6 +790,10 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
         Nucleus::Char(ch) => Ok(Script::Char(ch)),
         Nucleus::List(items) => Ok(Script::List(items)),
         Nucleus::Empty => Ok(Script::List(Vec::new())),
+        Nucleus::Radical(body) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Radical(body),
+        ))])),
         // `x^\frac{1}{2}` is one field whose only item is the fraction.
         Nucleus::Fraction(fraction) => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Inner,

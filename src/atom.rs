@@ -62,6 +62,9 @@ pub enum Nucleus {
     List(Vec<Item>),
     /// A fraction: two lists and the line between them (tex.web:14583).
     Fraction(Box<Fraction>),
+    /// A radical: the body under the sign (tex.web:14476).  The sign is the
+    /// one `\radical"270370` names, which is what `\sqrt` expands to.
+    Radical(Vec<Item>),
     /// A node the caller has already built, such as an `\hbox`.
     Node(Node),
     /// Nothing: `{}` in a formula.

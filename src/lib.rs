@@ -8,8 +8,9 @@
 //!
 //! The input is a [MathList](atom::Item) — the caller's own parse of the
 //! formula — and a [MathFonts] table; the output is a [HList], ready to
-//! place.  Nothing here reads tokens, and nothing here knows about
-//! `\mathcode`, `\delimiter` or the interpreter's eqtb.
+//! place.  Nothing here reads tokens or the interpreter's eqtb: the math
+//! codes of `\mathchar` are the parser's, and the parameters are the
+//! caller's.
 //!
 //! # Example
 //!
@@ -31,6 +32,7 @@
 
 pub mod atom;
 pub mod convert;
+pub mod delim;
 pub mod fonts;
 pub mod parse;
 pub mod style;
@@ -38,6 +40,7 @@ mod symbols;
 
 pub use atom::{Atom, Bar, Class, Fraction, Item, MathChar, Nucleus, Script};
 pub use convert::{mlist_to_hlist, Parameters};
+pub use delim::{var_delimiter, Delimiter, RADICAL};
 pub use fonts::{Families, MathFonts};
 pub use parse::{render, Error, Formula};
 pub use style::{Size, Style};
