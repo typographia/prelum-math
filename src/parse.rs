@@ -8,10 +8,10 @@
 //! The parser is small on purpose.  It reads what a formula is made of --
 //! characters, the commands plain TeX gives a math code to, braced groups,
 //! scripts, the class and family commands, the spacing commands and the four
-//! style commands -- and refuses the rest with [`Error::Unsupported`] rather
-//! than guessing.  Fractions, radicals, delimiters and text in math are the
-//! next slices; a caller that meets one gets an error with its position, not
-//! a wrong picture.
+//! style commands, fractions and their bars -- and refuses the rest with
+//! [`Error::Unsupported`] rather than guessing.  Radicals, delimiters and
+//! text in math are the next slices; a caller that meets one gets an error
+//! with its position, not a wrong picture.
 //!
 //! # Example
 //!
@@ -28,9 +28,9 @@
 
 use core::fmt;
 
-use prelum_box::{Glue, HList};
+use prelum_box::{Glue, HList, Scaled};
 
-use crate::atom::{Atom, Class, Item, MathChar, Nucleus, Script};
+use crate::atom::{Atom, Bar, Class, Fraction, Item, MathChar, Nucleus, Script};
 use crate::convert::{mlist_to_hlist, Parameters};
 use crate::fonts::MathFonts;
 use crate::style::Style;
@@ -209,6 +209,22 @@ impl Parser<'_> {
                 }
                 b'%' => self.comment(),
                 b'\\' => {
+                    if let Some(bar) = self.bar()? {
+                        // The bar takes the list so far as its numerator and
+                        // the rest of the group as its denominator
+                        // (tex.web:22210).
+                        let numerator = core::mem::take(&mut items);
+                        let denominator = self.list(terminator)?;
+                        self.family = family;
+                        return Ok(vec![Item::Atom(Atom::new(
+                            Class::Inner,
+                            Nucleus::Fraction(Box::new(Fraction {
+                                numerator,
+                                denominator,
+                                bar,
+                            })),
+                        ))]);
+                    }
                     if let Some(item) = self.command()? {
                         items.push(item);
                         self.scripts(&mut items)?;
@@ -239,6 +255,141 @@ impl Parser<'_> {
                 break;
             }
         }
+    }
+
+    /// An infix fraction bar, if the next control word is one.
+    ///
+    /// `\over`, `\atop` and `\above` stand between a fraction's halves;
+    /// `\above` reads its thickness first (tex.web:22210).
+    fn bar(&mut self) -> Result<Option<Bar>, Error> {
+        let Some(name) = self.peek_word() else {
+            return Ok(None);
+        };
+        match name {
+            "over" | "atop" => {
+                self.at += 1 + name.len();
+                Ok(Some(if name == "over" {
+                    Bar::Default
+                } else {
+                    Bar::None
+                }))
+            }
+            "above" => {
+                self.at += 1 + name.len();
+                Ok(Some(Bar::Thickness(self.dimension("a thickness")?)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The fraction bar at the cursor, if the control word is one of the
+    /// three.  The name is returned so that the caller knows how far to
+    /// advance without holding a borrow of the source.
+    fn peek_word(&self) -> Option<&'static str> {
+        if self.peek() != Some(b'\\') {
+            return None;
+        }
+        let start = self.at + 1;
+        let mut end = start;
+        while matches!(self.source.get(end), Some(byte) if byte.is_ascii_alphabetic()) {
+            end += 1;
+        }
+        match &self.source[start..end] {
+            b"over" => Some("over"),
+            b"atop" => Some("atop"),
+            b"above" => Some("above"),
+            _ => None,
+        }
+    }
+
+    /// A dimension: a number, an optional fraction, and a unit.
+    ///
+    /// The units are the ones TeX knows; `em` and `ex` need a font, which
+    /// this crate does not have at parse time.
+    fn dimension(&mut self, what: &'static str) -> Result<Scaled, Error> {
+        self.space();
+        let at = self.at;
+        let negative = match self.peek() {
+            Some(b'-') => {
+                self.at += 1;
+                true
+            }
+            Some(b'+') => {
+                self.at += 1;
+                false
+            }
+            _ => false,
+        };
+        let mut whole: i128 = 0;
+        let mut digits = false;
+        while let Some(byte) = self.peek() {
+            if !byte.is_ascii_digit() {
+                break;
+            }
+            whole = whole * 10 + i128::from(byte - b'0');
+            self.at += 1;
+            digits = true;
+        }
+        let mut fraction: i128 = 0;
+        let mut scale: i128 = 1;
+        if self.peek() == Some(b'.') {
+            self.at += 1;
+            while let Some(byte) = self.peek() {
+                if !byte.is_ascii_digit() {
+                    break;
+                }
+                fraction = fraction * 10 + i128::from(byte - b'0');
+                scale *= 10;
+                self.at += 1;
+                digits = true;
+            }
+        }
+        if !digits {
+            return Err(Error::MissingArgument { what, at });
+        }
+        self.space();
+        let start = self.at;
+        while matches!(self.peek(), Some(byte) if byte.is_ascii_alphabetic()) {
+            self.at += 1;
+        }
+        let unit = core::str::from_utf8(&self.source[start..self.at]).expect("ASCII");
+        // The unit as a fraction of a point.
+        let (num, den): (i128, i128) = match unit {
+            "pt" => (1, 1),
+            "pc" => (12, 1),
+            "in" => (7227, 100),
+            "bp" => (7227, 7200),
+            "cm" => (7227, 254),
+            "mm" => (7227, 2540),
+            "dd" => (1238, 1157),
+            "cc" => (14856, 1157),
+            "sp" => (1, 65536),
+            "em" | "ex" => {
+                return Err(Error::Unsupported {
+                    what: "a font-relative unit",
+                    at: start,
+                });
+            }
+            _ => {
+                return Err(Error::Unsupported {
+                    what: "a unit",
+                    at: start,
+                });
+            }
+        };
+        // A point is 65536 scaled points, so the value is the number times
+        // the unit, rounded to the nearest scaled point.
+        let numerator = whole * scale + fraction;
+        let product = numerator * num * 65536;
+        let divisor = scale * den;
+        let mut value = (product + divisor / 2) / divisor;
+        if negative {
+            value = -value;
+        }
+        Scaled::try_from(value).map_err(|_| Error::Unsupported {
+            what: "a dimension this large",
+            at,
+        })
     }
 
     /// Attach the `^` and `_` fields that follow the last item.
@@ -433,12 +584,14 @@ impl Parser<'_> {
                 4 * 65536,
             )))),
             "thickspace" => Ok(Some(Item::MuGlue(Glue::new(5 * 65536, 5 * 65536, 0)))),
-            "frac" | "dfrac" | "tfrac" | "binom" | "genfrac" | "over" | "atop" | "above" => {
-                Err(Error::Unsupported {
-                    what: "fractions",
-                    at,
-                })
-            }
+            "frac" => self.fraction(Bar::Default, None).map(Some),
+            "dfrac" => self.fraction(Bar::Default, Some(Style::Display)).map(Some),
+            "tfrac" => self.fraction(Bar::Default, Some(Style::Text)).map(Some),
+            "binom" | "genfrac" | "choose" | "overwithdelims" | "atopwithdelims"
+            | "abovewithdelims" => Err(Error::Unsupported {
+                what: "fractions with delimiters",
+                at,
+            }),
             "sqrt" => Err(Error::Unsupported {
                 what: "radicals",
                 at,
@@ -528,6 +681,49 @@ impl Parser<'_> {
         }
     }
 
+    /// `\frac`, `\dfrac` and `\tfrac`: two fields and a default bar.
+    ///
+    /// LaTeX defines `\frac` as `{\begingroup#1\endgroup\over#2}`, so the
+    /// result is a group holding an inner fraction.  That is why `\frac`
+    /// takes no space beside its neighbours, and why `\dfrac` can set the
+    /// group's style.
+    fn fraction(&mut self, bar: Bar, style: Option<Style>) -> Result<Item, Error> {
+        let numerator = self.fraction_field("a numerator")?;
+        let denominator = self.fraction_field("a denominator")?;
+        let fraction = Item::Atom(Atom::new(
+            Class::Inner,
+            Nucleus::Fraction(Box::new(Fraction {
+                numerator,
+                denominator,
+                bar,
+            })),
+        ));
+        let mut items = Vec::new();
+        if let Some(style) = style {
+            items.push(Item::Style(style));
+        }
+        items.push(fraction);
+        Ok(Item::Atom(Atom::new(Class::Ord, Nucleus::List(items))))
+    }
+
+    /// One field of `\frac`: a braced group or a single token.
+    fn fraction_field(&mut self, what: &'static str) -> Result<Vec<Item>, Error> {
+        self.space();
+        let at = self.at;
+        match self.peek() {
+            None | Some(b'}') => Err(Error::MissingArgument { what, at }),
+            Some(b'{') => {
+                self.at += 1;
+                self.list(Some(b'}'))
+            }
+            Some(b'\\') => {
+                let item = self.command()?.ok_or(Error::MissingArgument { what, at })?;
+                Ok(vec![item])
+            }
+            Some(_) => Ok(vec![self.character()?]),
+        }
+    }
+
     /// A class command: its argument's class becomes `class`.
     fn with_class(&mut self, class: Class, at: usize) -> Result<Item, Error> {
         let mut item = self.argument("a class command")?;
@@ -580,6 +776,11 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
         Nucleus::Char(ch) => Ok(Script::Char(ch)),
         Nucleus::List(items) => Ok(Script::List(items)),
         Nucleus::Empty => Ok(Script::List(Vec::new())),
+        // `x^\frac{1}{2}` is one field whose only item is the fraction.
+        Nucleus::Fraction(fraction) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Inner,
+            Nucleus::Fraction(fraction),
+        ))])),
         Nucleus::Node(_) => Err(Error::Unsupported {
             what: "a node in a script",
             at,

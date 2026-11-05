@@ -10,9 +10,11 @@
 //! stand becomes ordinary — and the second walks the list, inserting the
 //! space the table asks for and turning every nucleus into nodes.
 
-use prelum_box::{Dimensions, Glue, Glyph, HList, Node, Order, Scaled, Target, VList, MAX_DIMEN};
+use prelum_box::{
+    Dimensions, Glue, Glyph, HList, Node, Order, Rule, Scaled, Target, VList, MAX_DIMEN,
+};
 
-use crate::atom::{Atom, Class, Item, Nucleus, Script};
+use crate::atom::{Atom, Bar, Class, Fraction, Item, Nucleus, Script};
 use crate::fonts::MathFonts;
 use crate::style::{Size, Style};
 
@@ -186,6 +188,10 @@ fn append_nucleus(
             list.push(Node::HList(mlist_to_hlist(items, style, fonts, params)));
             0
         }
+        Nucleus::Fraction(fraction) => {
+            list.push(make_fraction(fraction, style, fonts, params));
+            0
+        }
         Nucleus::Char(ch) => {
             let Some((id, tfm)) = fonts.font(style.size(), ch.family) else {
                 return 0;
@@ -313,6 +319,120 @@ fn make_scripts(
     list.push(boxed);
 }
 
+/// `make_fraction` (tex.web:14583): the two halves, the rule between them and
+/// the shifts that keep them off the axis.
+///
+/// The result is a vlist the caller places like any other box.  Delimiters
+/// around a fraction (`\overwithdelims`) are not here: they need the
+/// delimiter slice.
+fn make_fraction(
+    fraction: &Fraction,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Node {
+    let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
+    let thickness = match fraction.bar {
+        Bar::Default => rule,
+        Bar::None => 0,
+        Bar::Thickness(value) => value,
+    };
+    let display = style.code() < Style::Text.code();
+
+    // Both halves are set at their own styles and made equally wide, so the
+    // rule spans the wider one (tex.web:14600).
+    let mut x = clean_box_items(&fraction.numerator, style.num(), fonts, params);
+    let mut z = clean_box_items(&fraction.denominator, style.denom(), fonts, params);
+    if x.dims.width < z.dims.width {
+        x = rebox(x, z.dims.width);
+    } else {
+        z = rebox(z, x.dims.width);
+    }
+
+    let mut shift_up = if display {
+        symbol_param(fonts, style.size(), NUM1)
+    } else if thickness != 0 {
+        symbol_param(fonts, style.size(), NUM2)
+    } else {
+        symbol_param(fonts, style.size(), NUM3)
+    };
+    let mut shift_down = if display {
+        symbol_param(fonts, style.size(), DENOM1)
+    } else {
+        symbol_param(fonts, style.size(), DENOM2)
+    };
+
+    let axis = symbol_param(fonts, style.size(), AXIS_HEIGHT);
+    if thickness == 0 {
+        // No line: the halves must clear each other by seven rule
+        // thicknesses in display style and three otherwise.
+        let clearance = if display { 7 * rule } else { 3 * rule };
+        let delta = (clearance - ((shift_up - x.dims.depth) - (z.dims.height - shift_down))) / 2;
+        if delta > 0 {
+            shift_up += delta;
+            shift_down += delta;
+        }
+    } else {
+        // A line of thickness t: the clearance depends on t, and the halves
+        // sit half a thickness away from the axis (tex.web:14627).
+        let clearance = if display { 3 * thickness } else { thickness };
+        let delta = thickness / 2;
+        let above = clearance - ((shift_up - x.dims.depth) - (axis + delta));
+        let below = clearance - ((axis - delta) - (z.dims.height - shift_down));
+        if above > 0 {
+            shift_up += above;
+        }
+        if below > 0 {
+            shift_down += below;
+        }
+    }
+
+    let width = x.dims.width;
+    let height = shift_up + x.dims.height;
+    let depth = z.dims.depth + shift_down;
+    let stack = if thickness == 0 {
+        let gap = (shift_up - x.dims.depth) - (z.dims.height - shift_down);
+        vec![Node::HList(x), Node::Kern(gap), Node::HList(z)]
+    } else {
+        let above = (shift_up - x.dims.depth) - (axis + thickness / 2);
+        let below = (axis - thickness / 2) - (z.dims.height - shift_down);
+        vec![
+            Node::HList(x),
+            Node::Kern(above),
+            Node::Rule(Rule::new(width, thickness, 0)),
+            Node::Kern(below),
+            Node::HList(z),
+        ]
+    };
+    let mut v = VList::packed(stack, Target::Natural, MAX_DIMEN);
+    // The vlist's own dimensions are the ones make_fraction states, not the
+    // ones vpack would compute from the stack.
+    v.dims = Dimensions::new(width, height, depth);
+    Node::VList(v)
+}
+
+/// `rebox` (tex.web:14072): a box widened or narrowed to `width`.
+fn rebox(mut boxed: HList, width: Scaled) -> HList {
+    if boxed.dims.width == width {
+        return boxed;
+    }
+    let dims = boxed.dims;
+    boxed = HList::packed(boxed.list, Target::To(width));
+    boxed.dims.height = dims.height;
+    boxed.dims.depth = dims.depth;
+    boxed
+}
+
+/// `clean_box` for a list, which is what a fraction's halves are.
+fn clean_box_items(
+    items: &[Item],
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> HList {
+    mlist_to_hlist(items, style, fonts, params)
+}
+
 /// `clean_box` (tex.web:14173): a script field set at `style`, with no shift.
 fn clean_box(field: &Script, style: Style, fonts: &impl MathFonts, params: &Parameters) -> HList {
     match field {
@@ -333,6 +453,11 @@ fn is_character(nodes: &[Node]) -> bool {
 // The symbol font's parameters, by the number tex.web gives them; the
 // macro `mathsy(n)` reads fontdimen n, and `Tfm::param` counts from zero.
 const X_HEIGHT: usize = 4; // mathsy(5)
+const NUM1: usize = 7; // mathsy(8)
+const NUM2: usize = 8; // mathsy(9)
+const NUM3: usize = 9; // mathsy(10)
+const DENOM1: usize = 10; // mathsy(11)
+const DENOM2: usize = 11; // mathsy(12)
 const SUP1: usize = 12; // mathsy(13)
 const SUP2: usize = 13; // mathsy(14)
 const SUP3: usize = 14; // mathsy(15)
@@ -341,6 +466,7 @@ const SUB2: usize = 16; // mathsy(17)
 const SUP_DROP: usize = 17; // mathsy(18)
 const SUB_DROP: usize = 18; // mathsy(19)
 const RULE_THICKNESS: usize = 7; // mathex(8)
+const AXIS_HEIGHT: usize = 21; // mathsy(22)
 
 /// A math-symbol parameter: family two at `size` (tex.web:13816).
 fn symbol_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {

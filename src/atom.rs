@@ -60,10 +60,34 @@ pub enum Nucleus {
     /// A braced group: a math list of its own, set at the style the atom is
     /// used in (tex.web:13505, `sub_mlist`).
     List(Vec<Item>),
+    /// A fraction: two lists and the line between them (tex.web:14583).
+    Fraction(Box<Fraction>),
     /// A node the caller has already built, such as an `\hbox`.
     Node(Node),
     /// Nothing: `{}` in a formula.
     Empty,
+}
+
+/// How thick the line between a fraction's halves is (tex.web:14590).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bar {
+    /// `\over` and `\frac`: `\defaultrulethickness`.
+    Default,
+    /// `\atop`: no line at all.
+    None,
+    /// `\above`: the dimension that was written.
+    Thickness(Scaled),
+}
+
+/// A fraction: the numerator, the denominator and the line between them.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Fraction {
+    /// The list above the line.
+    pub numerator: Vec<Item>,
+    /// The list below it.
+    pub denominator: Vec<Item>,
+    /// The line.
+    pub bar: Bar,
 }
 
 /// A field attached by `^` or `_` (tex.web:13505, `supscr` and `subscr`).

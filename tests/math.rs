@@ -2,99 +2,11 @@
 //!
 //! Test names follow the obligations in spec/mathlist.allium.
 
+mod common;
+
+use common::{atom, glues, glyphs, set};
 use prelum_box::{Glue, Node, Order};
-use prelum_font_tfm::Tfm;
-use prelum_math::{
-    mlist_to_hlist, Atom, Class, Families, Item, MathChar, Nucleus, Parameters, Script, Size, Style,
-};
-
-fn put16(b: &mut [u8], at: usize, v: u16) {
-    b[at..at + 2].copy_from_slice(&v.to_be_bytes());
-}
-
-fn put32(b: &mut [u8], at: usize, v: u32) {
-    b[at..at + 4].copy_from_slice(&v.to_be_bytes());
-}
-
-/// A ten-point font of 128 characters.
-///
-/// Character 97 (`a`) is 0.5em wide, 0.75em high, 0.25em deep and carries a
-/// 0.125em italic correction; every other character has no metrics at all.
-/// The quad — fontdimen 7, parameter 6 — is one em, so at ten points one math
-/// unit is 36408 scaled points.  The script parameters are the ones plain
-/// TeX's fonts carry: an x-height of half an em, sup1..sup3 of 0.25, 0.3 and
-/// 0.2em, sub1 and sub2 of 0.15 and 0.25em, sup_drop 0.1em and sub_drop
-/// 0.05em, and a rule thickness of 0.05em.
-fn font() -> Tfm {
-    // lf=179, lh=18, bc=0, ec=127, nw=2, nh=2, nd=2, ni=2, nl=0, nk=0,
-    // ne=0, np=19.  Every metric array starts with a zero entry.
-    let mut b = vec![0u8; 179 * 4];
-    for (i, v) in [179u16, 18, 0, 127, 2, 2, 2, 2, 0, 0, 0, 19]
-        .iter()
-        .enumerate()
-    {
-        put16(&mut b, i * 2, *v);
-    }
-    // Design size 10pt.
-    put32(&mut b, 28, 10 << 20);
-    // char_info starts at 24 + 18*4 = 96.
-    let char_at = 96;
-    // Character 97: width 1, height 1, depth 1, italic 1, no tag.
-    put32(&mut b, char_at + 97 * 4, 0x0111_0400);
-    let width_at = char_at + 128 * 4;
-    put32(&mut b, width_at + 4, 0x0008_0000); // 0.5em
-    let height_at = width_at + 2 * 4;
-    put32(&mut b, height_at + 4, 0x000C_0000); // 0.75em
-    let depth_at = height_at + 2 * 4;
-    put32(&mut b, depth_at + 4, 0x0004_0000); // 0.25em
-    let italic_at = depth_at + 2 * 4;
-    put32(&mut b, italic_at + 4, 0x0002_0000); // 0.125em
-    let param_at = italic_at + 2 * 4;
-    for (index, value) in [
-        (4, 0x0008_0000),  // x-height: half an em
-        (6, 0x0010_0000),  // quad: one em
-        (7, 0x0000_8000),  // rule thickness: 0.05em
-        (12, 0x0002_8000), // sup1: 0.25em
-        (13, 0x0003_0000), // sup2: 0.3em
-        (14, 0x0002_0000), // sup3: 0.2em
-        (15, 0x0001_8000), // sub1: 0.15em
-        (16, 0x0002_8000), // sub2: 0.25em
-        (17, 0x0001_0000), // sup_drop: 0.1em
-        (18, 0x0000_8000), // sub_drop: 0.05em
-    ] {
-        put32(&mut b, param_at + index * 4, value);
-    }
-    Tfm::parse(&b).expect("the font is valid")
-}
-
-/// An atom whose nucleus is character `ch` of family zero.
-fn atom(class: Class, ch: u8) -> Item {
-    Item::Atom(atom_of(class, ch))
-}
-
-/// The same atom, without the item around it.
-fn atom_of(class: Class, ch: u8) -> Atom {
-    Atom::new(class, Nucleus::Char(MathChar::new(0, u32::from(ch))))
-}
-
-/// The items of `list` set in `style`, with the font loaded in all three
-/// sizes.
-///
-/// Each size gets its own identifier -- 7 for text, 8 for script, 9 for
-/// script_script -- so that a glyph names the table it was set from.
-fn set(list: &[Item], style: Style) -> Vec<Node> {
-    let tfm = font();
-    let mut fonts = Families::new();
-    for (size, id) in [(Size::Text, 7), (Size::Script, 8), (Size::ScriptScript, 9)] {
-        // Family zero holds the characters; family two is the symbol font,
-        // which supplies the quad and the script parameters; family three is
-        // the extension font, which supplies the rule thickness.
-        fonts.set(size, 0, id, &tfm);
-        fonts.set(size, 2, id, &tfm);
-        fonts.set(size, 3, id, &tfm);
-    }
-    mlist_to_hlist(list, style, &fonts, &Parameters::PLAIN).list
-}
+use prelum_math::{Atom, Class, Item, MathChar, Nucleus, Script, Style};
 
 /// An atom of `class` with character `ch` as its nucleus and a script.
 fn scripted(class: Class, ch: u8, sub: Option<u8>, sup: Option<u8>) -> Item {
@@ -102,26 +14,6 @@ fn scripted(class: Class, ch: u8, sub: Option<u8>, sup: Option<u8>) -> Item {
     atom.sub = sub.map(|ch| Script::Char(MathChar::new(0, u32::from(ch))));
     atom.sup = sup.map(|ch| Script::Char(MathChar::new(0, u32::from(ch))));
     Item::Atom(atom)
-}
-
-/// The glue nodes of a list.
-fn glues(list: &[Node]) -> Vec<Glue> {
-    list.iter()
-        .filter_map(|node| match node {
-            Node::Glue(glue) => Some(*glue),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The glyph nodes of a list.
-fn glyphs(list: &[Node]) -> Vec<&prelum_box::Glyph> {
-    list.iter()
-        .filter_map(|node| match node {
-            Node::Glyph(glyph) => Some(glyph),
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]
@@ -373,9 +265,9 @@ fn rule_success_a_superscript_is_set_above_the_nucleus() {
     let nodes = set(&[scripted(Class::Ord, b'a', None, Some(b'a'))], Style::Text);
     let script = script_box(&nodes);
     // The nucleus is a character with an italic correction, so it is packed
-    // with its kern first: height 0.75em minus sup_drop 0.0625em, which
-    // beats sup2's 0.1875em and the depth plus a quarter of the x-height.
-    assert_eq!(script.shift, -450_560);
+    // with its kern first: height 0.75em minus sup_drop 0.125em, which
+    // beats sup2's 0.3125em and the depth plus a quarter of the x-height.
+    assert_eq!(script.shift, -409_600);
     // The box is set from the script table, not the text one.
     assert!(script.list.iter().any(|node| matches!(
         node,
@@ -442,7 +334,7 @@ fn rule_failure_the_italic_correction_offsets_the_superscript_1() {
     // and the superscript is placed from the parameters alone.
     let nodes = set(&[scripted(Class::Ord, b'a', None, Some(b'a'))], Style::Text);
     assert_eq!(nodes[1], Node::Kern(81_920));
-    assert_eq!(script_box(&nodes).shift, -450_560);
+    assert_eq!(script_box(&nodes).shift, -409_600);
 }
 
 #[test]
