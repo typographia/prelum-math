@@ -70,3 +70,23 @@ fn display_is_reported_on_the_math_element() {
     assert!(to_mathml(formula.items(), true).contains("display=\"block\""));
     assert!(to_mathml(formula.items(), false).contains("display=\"inline\""));
 }
+
+#[test]
+fn rule_success_a_mathchoice_takes_the_branch_of_the_style() {
+    let formula = Formula::parse(r"\mathchoice{d}{t}{s}{ss}").expect("the formula parses");
+    let display = to_mathml(formula.items(), true);
+    assert!(display.contains("<mi>d</mi>"));
+    assert!(!display.contains("<mi>t</mi>"));
+    let inline = to_mathml(formula.items(), false);
+    assert!(inline.contains("<mi>t</mi>"));
+    // A superscript is script style, so the third branch is the one.
+    assert!(mathml(r"x^{\mathchoice{d}{t}{s}{ss}}").contains("<mi>s</mi>"));
+}
+
+#[test]
+fn rule_success_a_math_glue_becomes_an_mspace() {
+    // `\quad` is 18mu, and a mu is a eighteenth of an em.
+    assert!(mathml(r"a\quad b").contains("<mspace width=\"1.0000em\"/>"));
+    // `\kern` is an absolute dimension.
+    assert!(mathml(r"a\kern 2pt b").contains("<mspace width=\"2.0000pt\"/>"));
+}

@@ -19,6 +19,7 @@ use crate::atom::{
 };
 use crate::delim::Delimiter;
 use crate::parse::UNICODE;
+use crate::style::Style;
 use crate::symbols;
 
 /// A formula as a `<math>` element.
@@ -31,36 +32,69 @@ pub fn to_mathml(items: &[Item], display: bool) -> String {
     } else {
         " display=\"inline\">"
     });
-    write_row(&mut out, items);
+    let mut style = if display { Style::Display } else { Style::Text };
+    write_row(&mut out, items, &mut style);
     out.push_str("</math>");
     out
 }
 
-fn write_row(out: &mut String, items: &[Item]) {
+fn write_row(out: &mut String, items: &[Item], style: &mut Style) {
     out.push_str("<mrow>");
     for item in items {
-        write_item(out, item);
+        write_item(out, item, style);
     }
     out.push_str("</mrow>");
 }
 
-fn write_item(out: &mut String, item: &Item) {
+fn write_item(out: &mut String, item: &Item, style: &mut Style) {
     match item {
-        Item::Atom(atom) => write_atom(out, atom),
-        Item::Style(_) => {}
-        Item::MuGlue(_) | Item::MuKern(_) | Item::Kern(_) | Item::NonScript => {}
+        Item::Atom(atom) => write_atom(out, atom, *style),
+        Item::Style(new_style) => *style = *new_style,
+        // `\mathchoice` is resolved against the style in hand, which is what
+        // MathJax's MathChoice node does when it inherits attributes.
+        Item::Choice {
+            display,
+            text,
+            script,
+            script_script,
+        } => {
+            let branch = match style.code() / 2 {
+                0 => display,
+                1 => text,
+                2 => script,
+                _ => script_script,
+            };
+            write_row(out, branch, style);
+        }
+        // Math glue is in mu, which is 1/18 of an em.
+        Item::MuGlue(glue) => write_em_space(out, glue.width),
+        Item::MuKern(kern) => write_em_space(out, *kern),
+        Item::Kern(kern) => {
+            let _ = write!(
+                out,
+                "<mspace width=\"{:.4}pt\"/>",
+                f64::from(*kern) / 65536.0
+            );
+        }
+        Item::NonScript => {}
         Item::Middle(delimiter) => write_delimiter(out, *delimiter, Class::Open),
-        Item::Penalty(_) | Item::Choice { .. } => {}
+        Item::Penalty(_) => {}
     }
 }
 
-fn write_atom(out: &mut String, atom: &Atom) {
+/// A math unit as an `em`: one mu is a eighteenth of an em.
+fn write_em_space(out: &mut String, mu: i32) {
+    let em = f64::from(mu) / 65536.0 / 18.0;
+    let _ = write!(out, "<mspace width=\"{em:.4}em\"/>");
+}
+
+fn write_atom(out: &mut String, atom: &Atom, style: Style) {
     let limits = atom.limits == Limits::Always;
     let has_sub = atom.sub.is_some();
     let has_sup = atom.sup.is_some();
     let tag = match (has_sub, has_sup, limits) {
         (false, false, _) => {
-            write_nucleus(out, atom);
+            write_nucleus(out, atom, style);
             return;
         }
         (true, true, true) => "munderover",
@@ -71,55 +105,66 @@ fn write_atom(out: &mut String, atom: &Atom) {
         (true, false, false) => "msub",
     };
     let _ = write!(out, "<{tag}>");
-    write_nucleus(out, atom);
+    write_nucleus(out, atom, style);
     if let Some(sub) = &atom.sub {
-        write_script(out, sub);
+        write_script(out, sub, style.sub());
     }
     if let Some(sup) = &atom.sup {
-        write_script(out, sup);
+        write_script(out, sup, style.sup());
     }
     let _ = write!(out, "</{tag}>");
 }
 
-fn write_script(out: &mut String, script: &Script) {
+fn write_script(out: &mut String, script: &Script, style: Style) {
     match script {
         Script::Char(ch) => write_char(out, *ch, Class::Ord),
-        Script::List(items) => write_row(out, items),
+        Script::List(items) => {
+            let mut inner = style;
+            write_row(out, items, &mut inner);
+        }
     }
 }
 
-fn write_nucleus(out: &mut String, atom: &Atom) {
+fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
     match &atom.nucleus {
         Nucleus::Char(ch) => write_char(out, *ch, atom.class),
-        Nucleus::List(items) => write_row(out, items),
-        Nucleus::Fraction(fraction) => write_fraction(out, fraction),
-        Nucleus::Radical(radical) => write_radical(out, radical),
+        Nucleus::List(items) => {
+            let mut inner = style;
+            write_row(out, items, &mut inner);
+        }
+        Nucleus::Fraction(fraction) => write_fraction(out, fraction, style),
+        Nucleus::Radical(radical) => write_radical(out, radical, style),
         Nucleus::LeftRight(pair) => {
             out.push_str("<mrow>");
             write_delimiter(out, pair.left, Class::Open);
-            write_row(out, &pair.body);
+            let mut inner = style;
+            write_row(out, &pair.body, &mut inner);
             write_delimiter(out, pair.right, Class::Close);
             out.push_str("</mrow>");
         }
         Nucleus::Over(body) => {
             out.push_str("<menclose notation=\"top\">");
-            write_row(out, body);
+            let mut inner = style;
+            write_row(out, body, &mut inner);
             out.push_str("</menclose>");
         }
         Nucleus::Under(body) => {
             out.push_str("<menclose notation=\"bottom\">");
-            write_row(out, body);
+            let mut inner = style;
+            write_row(out, body, &mut inner);
             out.push_str("</menclose>");
         }
         Nucleus::Accent { accent, body } => {
             out.push_str("<mover accent=\"true\">");
-            write_row(out, body);
+            let mut inner = style;
+            write_row(out, body, &mut inner);
             write_char(out, *accent, Class::Ord);
             out.push_str("</mover>");
         }
         Nucleus::Boxed(body) => {
             out.push_str("<menclose notation=\"box\">");
-            write_row(out, body);
+            let mut inner = style;
+            write_row(out, body, &mut inner);
             out.push_str("</menclose>");
         }
         Nucleus::Cancel { body, kind } => {
@@ -130,14 +175,16 @@ fn write_nucleus(out: &mut String, atom: &Atom) {
                 CancelKind::Strike => "horizontalstrike",
             };
             let _ = write!(out, "<menclose notation=\"{notation}\">");
-            write_row(out, body);
+            let mut inner = style;
+            write_row(out, body, &mut inner);
             out.push_str("</menclose>");
         }
         Nucleus::Stack(lines) => {
             out.push_str("<mtable>");
             for line in lines {
                 out.push_str("<mtr><mtd>");
-                write_row(out, line);
+                let mut inner = style;
+                write_row(out, line, &mut inner);
                 out.push_str("</mtd></mtr>");
             }
             out.push_str("</mtable>");
@@ -154,9 +201,10 @@ fn write_nucleus(out: &mut String, atom: &Atom) {
         }
         Nucleus::Box(boxed) => {
             // A box is grouping in MathML; there is no hbox or vbox element.
-            write_row(out, &boxed.body);
+            let mut inner = style;
+            write_row(out, &boxed.body, &mut inner);
         }
-        Nucleus::Phantom(phantom) => write_phantom(out, phantom),
+        Nucleus::Phantom(phantom) => write_phantom(out, phantom, style),
         Nucleus::BigDelimiter { delimiter, .. } => {
             write_delimiter(out, *delimiter, Class::Open);
         }
@@ -164,7 +212,7 @@ fn write_nucleus(out: &mut String, atom: &Atom) {
     }
 }
 
-fn write_fraction(out: &mut String, fraction: &Fraction) {
+fn write_fraction(out: &mut String, fraction: &Fraction, style: Style) {
     let delimited = !is_null(fraction.left) || !is_null(fraction.right);
     if delimited {
         out.push_str("<mrow>");
@@ -179,8 +227,10 @@ fn write_fraction(out: &mut String, fraction: &Fraction) {
             ""
         }
     );
-    write_row(out, &fraction.numerator);
-    write_row(out, &fraction.denominator);
+    let mut numerator = style.num();
+    write_row(out, &fraction.numerator, &mut numerator);
+    let mut denominator = style.denom();
+    write_row(out, &fraction.denominator, &mut denominator);
     out.push_str("</mfrac>");
     if delimited {
         write_delimiter(out, fraction.right, Class::Close);
@@ -188,25 +238,29 @@ fn write_fraction(out: &mut String, fraction: &Fraction) {
     }
 }
 
-fn write_radical(out: &mut String, radical: &Radical) {
+fn write_radical(out: &mut String, radical: &Radical, style: Style) {
     match &radical.index {
         Some(index) => {
             out.push_str("<mroot>");
-            write_row(out, &radical.body);
-            write_row(out, index);
+            let mut body = style.cramped();
+            write_row(out, &radical.body, &mut body);
+            let mut index_style = style.sup();
+            write_row(out, index, &mut index_style);
             out.push_str("</mroot>");
         }
         None => {
             out.push_str("<msqrt>");
-            write_row(out, &radical.body);
+            let mut body = style.cramped();
+            write_row(out, &radical.body, &mut body);
             out.push_str("</msqrt>");
         }
     }
 }
 
-fn write_phantom(out: &mut String, phantom: &Phantom) {
+fn write_phantom(out: &mut String, phantom: &Phantom, style: Style) {
     out.push_str("<mphantom>");
-    write_row(out, &phantom.body);
+    let mut inner = style;
+    write_row(out, &phantom.body, &mut inner);
     out.push_str("</mphantom>");
 }
 
