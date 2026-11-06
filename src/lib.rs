@@ -42,7 +42,7 @@ pub mod text;
 
 pub use atom::{
     Atom, Bar, BoxKind, Class, Fraction, Item, LeftRight, Limits, MathBox, MathChar, Nucleus,
-    Phantom, Script, TextPiece,
+    Phantom, Radical, Script, TextPiece,
 };
 pub use convert::{mlist_to_hlist, Parameters};
 pub use delim::{var_delimiter, Delimiter, RADICAL};
