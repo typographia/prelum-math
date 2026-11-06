@@ -84,6 +84,9 @@ pub enum Nucleus {
     /// Text in the formula: `\text{...}`, set in the text font rather than
     /// in a math family.
     Text(Vec<TextPiece>),
+    /// A box whose dimensions come from its body but whose contents may be
+    /// dropped: `\phantom`, `\hphantom`, `\vphantom` and `\smash`.
+    Phantom(Phantom),
     /// A node the caller has already built, such as an `\hbox`.
     Node(Node),
     /// Nothing: `{}` in a formula.
@@ -119,6 +122,22 @@ pub enum TextPiece {
     Char(u8),
     /// An interword space, which is the font's own space.
     Space,
+}
+
+/// A box whose dimensions come from its body (plain.tex:1024).
+///
+/// `finph@nt` builds an empty box and copies over only the dimensions the
+/// command asks for; `\smash` instead keeps the body and hides its height.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Phantom {
+    /// The list that supplies the dimensions.
+    pub body: Vec<Item>,
+    /// Keep the width: `\phantom` and `\hphantom`.
+    pub width: bool,
+    /// Keep the height and depth: `\phantom` and `\vphantom`.
+    pub height: bool,
+    /// Draw the body with zero height and depth: `\smash`.
+    pub visible: bool,
 }
 
 /// A `\left...\right` pair: two delimiters around a list of their own.

@@ -31,8 +31,8 @@ use core::fmt;
 use prelum_box::{Glue, HList, Scaled};
 
 use crate::atom::{
-    Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Radical, Script,
-    TextPiece,
+    Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Phantom, Radical,
+    Script, TextPiece,
 };
 use crate::convert::{mlist_to_hlist, Parameters};
 use crate::delim::Delimiter;
@@ -786,6 +786,20 @@ impl Parser<'_> {
                 what: "a middle delimiter",
                 at,
             }),
+            "phantom" | "hphantom" | "vphantom" | "smash" => self.phantom(name).map(Some),
+            // `\mathstrut` is `\vphantom(` (plain.tex:1034).
+            "mathstrut" => Ok(Some(Item::Atom(Atom::new(
+                Class::Ord,
+                Nucleus::Phantom(Phantom {
+                    body: vec![Item::Atom(Atom::new(
+                        Class::Ord,
+                        Nucleus::Char(MathChar::new(0, u32::from(b'('))),
+                    ))],
+                    width: false,
+                    height: true,
+                    visible: false,
+                }),
+            )))),
             "text" | "mbox" => self.text().map(Some),
             "hbox" | "vbox" | "textnormal" | "textrm" | "textbf" | "textit" => {
                 Err(Error::Unsupported {
@@ -1132,6 +1146,27 @@ impl Parser<'_> {
         Ok(None)
     }
 
+    /// `\phantom{...}` and friends: a box whose dimensions come from the
+    /// body but whose contents are dropped (\smash keeps them).
+    fn phantom(&mut self, name: &str) -> Result<Item, Error> {
+        let body = vec![self.argument("the body of a phantom")?];
+        let (width, height, visible) = match name {
+            "phantom" => (true, true, false),
+            "hphantom" => (true, false, false),
+            "vphantom" => (false, true, false),
+            _ => (true, false, true), // `\smash`
+        };
+        Ok(Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Phantom(Phantom {
+                body,
+                width,
+                height,
+                visible,
+            }),
+        )))
+    }
+
     /// `\text{...}`: the raw characters between the braces, with spaces
     /// kept and nothing read as math.
     ///
@@ -1260,6 +1295,10 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
         Nucleus::Text(pieces) => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Ord,
             Nucleus::Text(pieces),
+        ))])),
+        Nucleus::Phantom(phantom) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Phantom(phantom),
         ))])),
         Nucleus::Node(_) => Err(Error::Unsupported {
             what: "a node in a script",

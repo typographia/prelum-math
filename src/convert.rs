@@ -16,8 +16,8 @@ use prelum_box::{
 use prelum_font_tfm::Tag;
 
 use crate::atom::{
-    Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Radical, Script,
-    TextPiece,
+    Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Phantom, Radical,
+    Script, TextPiece,
 };
 use crate::delim::{char_box, var_delimiter};
 use crate::fonts::MathFonts;
@@ -450,6 +450,10 @@ fn append_nucleus(
         }
         Nucleus::Text(pieces) => {
             list.push(make_text(pieces, style, fonts));
+            0
+        }
+        Nucleus::Phantom(phantom) => {
+            list.push(make_phantom(phantom, style, fonts, params));
             0
         }
         Nucleus::Char(ch) => {
@@ -1160,6 +1164,31 @@ fn bare_char(body: &[Item]) -> Option<MathChar> {
         },
         _ => None,
     }
+}
+
+/// `\phantom` and friends (plain.tex:1024): a box whose dimensions come
+/// from the body, with the contents dropped unless `\smash` was asked for.
+fn make_phantom(
+    phantom: &Phantom,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Node {
+    let mut body = mlist_to_hlist(&phantom.body, style, fonts, params);
+    if phantom.visible {
+        // `\smash` keeps the ink but hides the height and depth.
+        body.dims.height = 0;
+        body.dims.depth = 0;
+        return Node::HList(body);
+    }
+    let dims = Dimensions::new(
+        if phantom.width { body.dims.width } else { 0 },
+        if phantom.height { body.dims.height } else { 0 },
+        if phantom.height { body.dims.depth } else { 0 },
+    );
+    let mut boxed = HList::packed(Vec::new(), Target::Natural);
+    boxed.dims = dims;
+    Node::HList(boxed)
 }
 
 /// `\text{...}`: the pieces set in the text font, one glyph at a time.
