@@ -178,3 +178,77 @@ fn an_unsupported_text_command_is_an_error() {
         Err(prelum_math::Error::MissingArgument { .. })
     ));
 }
+
+/// A font whose `f` has a ligature program: `fi` becomes the single glyph
+/// 0x0B.  The program is the same byte code `prelum-font-tfm::set_word`
+/// reads for the interpreter and the hyphenation pass.
+fn ligature_font() -> Tfm {
+    let chars = 128;
+    let (nw, nh, nd, ni, nl, nk, ne, np) = (2, 2, 1, 1, 1, 0, 0, 7);
+    let lf = 6 + 18 + chars + nw + nh + nd + ni + nl + nk + ne + np;
+    let mut b = vec![0u8; lf * 4];
+    let put16 = |b: &mut [u8], at: usize, v: u16| b[at..at + 2].copy_from_slice(&v.to_be_bytes());
+    let put32 = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_be_bytes());
+    for (i, v) in [
+        lf as u16, 18, 0, 127, nw as u16, nh as u16, nd as u16, ni as u16, nl as u16, nk as u16,
+        ne as u16, np as u16,
+    ]
+    .iter()
+    .enumerate()
+    {
+        put16(&mut b, i * 2, *v);
+    }
+    put32(&mut b, 28, 10 << 20);
+    let char_at = 96;
+    // width 1, height 1, depth 0, italic 0, then tag and remainder.
+    put32(&mut b, char_at + 0x0B * 4, 0x0110_0000);
+    put32(&mut b, char_at + 0x66 * 4, 0x0110_0100); // `f`: lig tag, program 0
+    put32(&mut b, char_at + 0x69 * 4, 0x0110_0000); // `i`
+    let width_at = char_at + chars * 4;
+    put32(&mut b, width_at + 4, 0x0008_0000); // 0.5em
+    let height_at = width_at + nw * 4;
+    put32(&mut b, height_at + 4, 0x000C_0000); // 0.75em
+    let lig_at = height_at + nh * 4 + nd * 4 + ni * 4;
+    // stop, next `i`, op 0 (delete both, insert remainder), ligature 0x0B.
+    put32(&mut b, lig_at, 0x8069_000B);
+    let param_at = lig_at + nl * 4 + nk * 4 + ne * 4;
+    put32(&mut b, param_at + 4, 0x0006_0000); // space: 0.375em
+    Tfm::parse(&b).expect("the font is valid")
+}
+
+#[test]
+fn rule_success_a_text_word_uses_the_fonts_ligature_program() {
+    let items = Formula::parse(r"\text{fi}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let tfm = ligature_font();
+    let nodes = mlist_to_hlist(&items, Style::Text, &families(&tfm), &Parameters::PLAIN).list;
+    let Some(Node::HList(boxed)) = nodes.first() else {
+        panic!("a box");
+    };
+    // `fi` is one ligature glyph, not two characters.
+    assert_eq!(boxed.list.len(), 1);
+    let Some(Node::Glyph(glyph)) = boxed.list.first() else {
+        panic!("one glyph");
+    };
+    assert_eq!(glyph.ch, 0x0B);
+}
+
+#[test]
+fn rule_failure_a_text_word_uses_the_fonts_ligature_program_1() {
+    // With no lig/kern program the characters of a word stay separate
+    // glyphs; `set_word` still sets the word, it simply finds nothing to
+    // join or kern.
+    let items = Formula::parse(r"\text{fi}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let tfm = font();
+    let nodes = mlist_to_hlist(&items, Style::Text, &families(&tfm), &Parameters::PLAIN).list;
+    let Some(Node::HList(boxed)) = nodes.first() else {
+        panic!("a box");
+    };
+    assert_eq!(boxed.list.len(), 2);
+    assert!(boxed.list.iter().all(|node| matches!(node, Node::Glyph(_))));
+}

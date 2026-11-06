@@ -13,11 +13,11 @@
 use prelum_box::{
     Dimensions, Glue, Glyph, HList, Node, Order, Rule, Scaled, Target, VList, MAX_DIMEN,
 };
-use prelum_font_tfm::Tag;
+use prelum_font_tfm::{set_word, Piece, Tag, Tfm};
 
 use crate::atom::{
-    Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Phantom, Radical,
-    Script, TextPiece,
+    Atom, Bar, BoxKind, Class, Fraction, Item, LeftRight, Limits, MathBox, MathChar, Nucleus,
+    Phantom, Radical, Script, TextPiece,
 };
 use crate::delim::{char_box, var_delimiter, Delimiter};
 use crate::fonts::MathFonts;
@@ -538,6 +538,10 @@ fn append_nucleus(
         }
         Nucleus::BigDelimiter { delimiter, height } => {
             list.push(make_big_delimiter(*delimiter, *height, fonts, params));
+            0
+        }
+        Nucleus::Box(boxed) => {
+            list.push(make_box(boxed, style, fonts, params));
             0
         }
         Nucleus::Char(ch) => {
@@ -1266,6 +1270,40 @@ fn bare_char(body: &[Item]) -> Option<MathChar> {
     }
 }
 
+/// A box in a formula (tex.web:13505, `sub_box`): the body is set as a math
+/// list at the current style and packed into one node.
+///
+/// `\hbox` and `\vbox` are horizontal and vertical boxes; `\vcenter` is a
+/// vbox whose height and depth are rewritten so that the box is centered
+/// on the axis (tex.web:14455).  A `to` dimension reboxes the result, as
+/// `\hbox to <dimen>` and `\vbox to <dimen>` do.
+fn make_box(boxed: &MathBox, style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
+    let inner = mlist_to_hlist(&boxed.body, style, fonts, params);
+    match boxed.kind {
+        BoxKind::Horizontal => {
+            let out = match boxed.to {
+                Some(width) => rebox(inner, width),
+                None => inner,
+            };
+            Node::HList(out)
+        }
+        BoxKind::Vertical | BoxKind::Centered => {
+            let list = vec![Node::HList(inner)];
+            let mut v = match boxed.to {
+                Some(height) => VList::packed(list, Target::To(height), MAX_DIMEN),
+                None => VList::packed(list, Target::Natural, MAX_DIMEN),
+            };
+            if boxed.kind == BoxKind::Centered {
+                let delta = v.dims.height + v.dims.depth;
+                let axis = symbol_param(fonts, style.size(), AXIS_HEIGHT);
+                v.dims.height = axis + delta / 2;
+                v.dims.depth = delta - v.dims.height;
+            }
+            Node::VList(v)
+        }
+    }
+}
+
 /// A `\big`-family delimiter: a `\left` with an empty body of a fixed
 /// height, and a `\right.` whose null space LaTeX sets to zero.
 ///
@@ -1311,35 +1349,53 @@ fn make_phantom(
     Node::HList(boxed)
 }
 
-/// `\text{...}`: the pieces set in the text font, one glyph at a time.
+/// `\text{...}`: the pieces set in the text font, a word at a time.
 ///
-/// There is no math spacing here and no italic correction after a
-/// character: text is a run of glyphs and interword spaces, and a space is
-/// the font's own space, stretch and shrink.  Ligatures and kerns between
-/// adjacent characters need the font's program, which this does not run.
+/// A run of characters is handed to `set_word`, which runs the font's
+/// ligature and kern program (tex.web:20230); a space ends the word and
+/// becomes the font's interword glue.  There is no math spacing here and no
+/// italic correction after a character: text is a run of words, not a math
+/// list.  The program lives in `prelum-font-tfm`, shared with the
+/// interpreter and the hyphenation pass, so no text-mode crate is needed.
 fn make_text(pieces: &[TextPiece], style: Style, fonts: &impl MathFonts) -> Node {
     let Some((id, tfm)) = fonts.text_font(style.size()) else {
         return Node::HList(HList::packed(Vec::new(), Target::Natural));
     };
     let mut list = Vec::new();
+    let mut word: Vec<u32> = Vec::new();
     for piece in pieces {
         match *piece {
+            TextPiece::Char(ch) => word.push(u32::from(ch)),
             TextPiece::Space => {
+                set_word_into(&mut list, &mut word, tfm, id);
                 // fontdimen 2, 3 and 4 are the interword space.
                 let width = tfm.param(1).unwrap_or(0);
                 let stretch = tfm.param(2).unwrap_or(0);
                 let shrink = tfm.param(3).unwrap_or(0);
                 list.push(Node::Glue(Glue::new(width, stretch, shrink)));
             }
-            TextPiece::Char(ch) => {
-                if let Some(info) = tfm.char_info(u16::from(ch)) {
-                    let dims = Dimensions::new(info.width, info.height, info.depth);
-                    list.push(Node::Glyph(Glyph::new(id, u32::from(ch), dims)));
-                }
-            }
         }
     }
+    set_word_into(&mut list, &mut word, tfm, id);
     Node::HList(HList::packed(list, Target::Natural))
+}
+
+/// Set one word with the font's lig/kern program and append its pieces.
+fn set_word_into(list: &mut Vec<Node>, word: &mut Vec<u32>, tfm: &Tfm, id: u16) {
+    if word.is_empty() {
+        return;
+    }
+    for piece in set_word(tfm, word, true) {
+        match piece {
+            Piece::Glyph { ch, info } | Piece::Ligature { ch, info, .. } => {
+                let dims = Dimensions::new(info.width, info.height, info.depth);
+                list.push(Node::Glyph(Glyph::new(id, ch, dims)));
+            }
+            Piece::Kern(width) => list.push(Node::Kern(width)),
+            Piece::Missing(_) => {}
+        }
+    }
+    word.clear();
 }
 
 /// `make_over` (tex.web:14434): a rule across the top of the body.

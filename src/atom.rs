@@ -92,6 +92,9 @@ pub enum Nucleus {
         /// The height of the empty box that sizes it, in scaled points.
         height: Scaled,
     },
+    /// A box in a formula: `\hbox`, `\vbox` or `\vcenter`.  The body is set
+    /// as a math list and packed into one node (tex.web:13505, `sub_box`).
+    Box(MathBox),
     /// A box whose dimensions come from its body but whose contents may be
     /// dropped: `\phantom`, `\hphantom`, `\vphantom` and `\smash`.
     Phantom(Phantom),
@@ -130,6 +133,34 @@ pub enum TextPiece {
     Char(u8),
     /// An interword space, which is the font's own space.
     Space,
+}
+
+/// A box in a formula: `\hbox`, `\vbox` or `\vcenter`.
+///
+/// TeX stores these as a `sub_box` nucleus, so the box takes part in the
+/// spacing table as an ordinary atom.  The body here is a math list, not
+/// text-mode material: a full text box needs `prelum-par`, which this crate
+/// deliberately does not depend on.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MathBox {
+    /// The list inside the box.
+    pub body: Vec<Item>,
+    /// How the box is packed.
+    pub kind: BoxKind,
+    /// An explicit `to` dimension: the width of an hbox, the height of a
+    /// vbox.
+    pub to: Option<Scaled>,
+}
+
+/// How the body of a [`MathBox`] is packed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BoxKind {
+    /// `\hbox`: one horizontal list.
+    Horizontal,
+    /// `\vbox`: a vertical list, with its reference point at the last line.
+    Vertical,
+    /// `\vcenter`: a vertical list centered on the math axis (tex.web:14455).
+    Centered,
 }
 
 /// A box whose dimensions come from its body (plain.tex:1024).

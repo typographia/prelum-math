@@ -31,8 +31,8 @@ use core::fmt;
 use prelum_box::{Glue, HList, Scaled};
 
 use crate::atom::{
-    Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Phantom, Radical,
-    Script, TextPiece,
+    Atom, Bar, BoxKind, Class, Fraction, Item, LeftRight, Limits, MathBox, MathChar, Nucleus,
+    Phantom, Radical, Script, TextPiece,
 };
 use crate::convert::{mlist_to_hlist, Parameters};
 use crate::delim::Delimiter;
@@ -859,6 +859,7 @@ impl Parser<'_> {
             name @ ("big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "bigm" | "Bigl"
             | "Bigr" | "Bigm" | "biggl" | "biggr" | "biggm" | "Biggl" | "Biggr"
             | "Biggm") => self.big(name).map(Some),
+            "hbox" | "vbox" | "vcenter" => self.math_box(name).map(Some),
             "phantom" | "hphantom" | "vphantom" | "smash" => self.phantom(name).map(Some),
             // `\mathstrut` is `\vphantom(` (plain.tex:1034).
             "mathstrut" => Ok(Some(Item::Atom(Atom::new(
@@ -874,12 +875,10 @@ impl Parser<'_> {
                 }),
             )))),
             "text" | "mbox" => self.text().map(Some),
-            "hbox" | "vbox" | "textnormal" | "textrm" | "textbf" | "textit" => {
-                Err(Error::Unsupported {
-                    what: "text in math",
-                    at,
-                })
-            }
+            "textnormal" | "textrm" | "textbf" | "textit" => Err(Error::Unsupported {
+                what: "text in math",
+                at,
+            }),
             "overline" | "underline" => {
                 let body = self.fraction_field("the body of an accent")?;
                 let nucleus = if name == "overline" {
@@ -1274,6 +1273,44 @@ impl Parser<'_> {
         )))
     }
 
+    /// `\hbox`, `\vbox` and `\vcenter`: a box whose body is a math list.
+    ///
+    /// TeX accepts `to <dimen>` and `spread <dimen>` before the brace.  Only
+    /// `to` is modelled; `spread` needs the natural size, which the parser
+    /// has no fonts for.
+    fn math_box(&mut self, name: &str) -> Result<Item, Error> {
+        let kind = match name {
+            "hbox" => BoxKind::Horizontal,
+            "vbox" => BoxKind::Vertical,
+            _ => BoxKind::Centered,
+        };
+        self.space();
+        let to = if self.eat_word(b"to") {
+            Some(self.dimension("a box dimension")?)
+        } else if self.eat_word(b"spread") {
+            return Err(Error::Unsupported {
+                what: "a spread box",
+                at: self.at,
+            });
+        } else {
+            None
+        };
+        self.space();
+        let at = self.at;
+        if self.peek() != Some(b'{') {
+            return Err(Error::MissingArgument {
+                what: "the body of a box",
+                at,
+            });
+        }
+        self.at += 1;
+        let body = self.list(Terminator::Brace)?;
+        Ok(Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Box(MathBox { body, kind, to }),
+        )))
+    }
+
     /// `\phantom{...}` and friends: a box whose dimensions come from the
     /// body but whose contents are dropped (\smash keeps them).
     fn phantom(&mut self, name: &str) -> Result<Item, Error> {
@@ -1431,6 +1468,10 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
         Nucleus::BigDelimiter { delimiter, height } => Ok(Script::List(vec![Item::Atom(
             Atom::new(Class::Ord, Nucleus::BigDelimiter { delimiter, height }),
         )])),
+        Nucleus::Box(boxed) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Box(boxed),
+        ))])),
         Nucleus::Node(_) => Err(Error::Unsupported {
             what: "a node in a script",
             at,
