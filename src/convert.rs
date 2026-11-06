@@ -105,6 +105,7 @@ fn mlist_to_hlist_measured(
     // A ligature can merge two atoms or put one between them, so the list is
     // rewritten before anything is measured or placed (tex.web:14759).
     let mut items = items.to_vec();
+    expand_choices(&mut items, style);
     ligate(&mut items, style, fonts);
     let items = items.as_slice();
 
@@ -185,6 +186,8 @@ fn mlist_to_hlist_measured(
                 // following glue or kern matters (tex.web:14405).
                 suppress_next = style.is_script_or_smaller();
             }
+            // A choice was expanded into its chosen branch before the loop.
+            Item::Choice { .. } => unreachable!("choices are expanded first"),
             Item::Middle(delimiter) => middles.push((list.len(), *delimiter)),
             Item::Penalty(value) => list.push(Node::Penalty(*value)),
         }
@@ -202,6 +205,49 @@ fn mlist_to_hlist_measured(
     }
 
     (HList::packed(list, Target::Natural), max_h, max_d)
+}
+
+/// `choice_node` in the first pass (tex.web:14371): replace a `\mathchoice`
+/// with the branch of the current style, and leave the other three out.
+///
+/// TeX also turns the node into a style node whose subtype is the current
+/// style, which changes nothing for the list that follows.  The chosen
+/// branch is spliced in place, so a style command inside it applies to the
+/// rest of the list.
+fn expand_choices(items: &mut Vec<Item>, style: Style) {
+    let mut style = style;
+    let mut at = 0;
+    // A choice whose chosen branch is itself would never finish.
+    let mut guard = 0;
+    while at < items.len() {
+        guard += 1;
+        if guard > 4096 {
+            return;
+        }
+        match &items[at] {
+            Item::Style(new_style) => {
+                style = *new_style;
+                at += 1;
+            }
+            Item::Choice {
+                display,
+                text,
+                script,
+                script_script,
+            } => {
+                let chosen = match style.code() / 2 {
+                    0 => display,
+                    1 => text,
+                    2 => script,
+                    _ => script_script,
+                }
+                .clone();
+                items.splice(at..at + 1, chosen);
+                // Stay here: the inserted items may hold styles or choices.
+            }
+            _ => at += 1,
+        }
+    }
 }
 
 /// `make_ord` for every ordinary atom of the list (tex.web:14759).

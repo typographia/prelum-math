@@ -758,6 +758,7 @@ impl Parser<'_> {
             "textstyle" => Ok(Some(Item::Style(Style::Text))),
             "scriptstyle" => Ok(Some(Item::Style(Style::Script))),
             "scriptscriptstyle" => Ok(Some(Item::Style(Style::ScriptScript))),
+            "mathchoice" => self.mathchoice().map(Some),
             "mathord" => self.with_class(Class::Ord, at).map(Some),
             "mathop" => self.with_class(Class::Op, at).map(Some),
             "mathbin" => self.with_class(Class::Bin, at).map(Some),
@@ -1216,6 +1217,35 @@ impl Parser<'_> {
     fn switch_family(&mut self, family: u8) -> Result<Option<Item>, Error> {
         self.family = Some(family);
         Ok(None)
+    }
+
+    /// `\mathchoice{D}{T}{S}{SS}`: four braced mlists, one per size
+    /// (tex.web:22146).
+    fn mathchoice(&mut self) -> Result<Item, Error> {
+        let display = self.choice_field()?;
+        let text = self.choice_field()?;
+        let script = self.choice_field()?;
+        let script_script = self.choice_field()?;
+        Ok(Item::Choice {
+            display,
+            text,
+            script,
+            script_script,
+        })
+    }
+
+    /// One braced field of a `\mathchoice`.
+    fn choice_field(&mut self) -> Result<Vec<Item>, Error> {
+        self.space();
+        let at = self.at;
+        if self.peek() != Some(b'{') {
+            return Err(Error::MissingArgument {
+                what: "a choice",
+                at,
+            });
+        }
+        self.at += 1;
+        self.list(Terminator::Brace)
     }
 
     /// LaTeX's `\big` family: a delimiter around an empty box of a fixed

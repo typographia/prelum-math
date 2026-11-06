@@ -274,6 +274,19 @@ pub enum Item {
     Atom(Atom),
     /// A style change, such as `\displaystyle`.
     Style(crate::Style),
+    /// `\mathchoice`: four mlists, one for each size (tex.web:13581).
+    /// The first pass replaces the node with the branch of the current
+    /// style, keeping the other three out of the list.
+    Choice {
+        /// The list for display style.
+        display: Vec<Item>,
+        /// The list for text style.
+        text: Vec<Item>,
+        /// The list for script style.
+        script: Vec<Item>,
+        /// The list for script_script style.
+        script_script: Vec<Item>,
+    },
     /// Glue in math units.
     MuGlue(Glue),
     /// A kern in math units.
