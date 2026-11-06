@@ -180,6 +180,16 @@ struct Parser<'a> {
     family: Option<u8>,
 }
 
+/// What an infix fraction command says: its line and its two delimiters.
+struct BarSpec {
+    /// The line between the halves.
+    bar: Bar,
+    /// The delimiter on the left.
+    left: Delimiter,
+    /// The delimiter on the right.
+    right: Delimiter,
+}
+
 /// What ends a math list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Terminator {
@@ -247,7 +257,7 @@ impl Parser<'_> {
                 }
                 b'%' => self.comment(),
                 b'\\' => {
-                    if let Some(bar) = self.bar()? {
+                    if let Some(spec) = self.bar()? {
                         // The bar takes the list so far as its numerator and
                         // the rest of the group as its denominator
                         // (tex.web:22210).
@@ -259,7 +269,9 @@ impl Parser<'_> {
                             Nucleus::Fraction(Box::new(Fraction {
                                 numerator,
                                 denominator,
-                                bar,
+                                bar: spec.bar,
+                                left: spec.left,
+                                right: spec.right,
                             })),
                         ))]);
                     }
@@ -330,34 +342,47 @@ impl Parser<'_> {
         }
     }
 
-    /// An infix fraction bar, if the next control word is one.
+    /// An infix fraction command, if the next control word is one.
     ///
     /// `\over`, `\atop` and `\above` stand between a fraction's halves;
-    /// `\above` reads its thickness first (tex.web:22210).
-    fn bar(&mut self) -> Result<Option<Bar>, Error> {
+    /// `\above` reads its thickness first, and the `*withdelims` forms read
+    /// two delimiters before it (tex.web:22210).
+    fn bar(&mut self) -> Result<Option<BarSpec>, Error> {
         let Some(name) = self.peek_word() else {
             return Ok(None);
         };
-        match name {
-            "over" | "atop" => {
-                self.at += 1 + name.len();
-                Ok(Some(if name == "over" {
-                    Bar::Default
-                } else {
-                    Bar::None
-                }))
-            }
-            "above" => {
-                self.at += 1 + name.len();
-                Ok(Some(Bar::Thickness(self.dimension("a thickness")?)))
-            }
-            _ => Ok(None),
-        }
+        let delimited = name.ends_with("withdelims");
+        let bar = match name {
+            "over" | "overwithdelims" => Some(Bar::Default),
+            "atop" | "atopwithdelims" | "choose" => Some(Bar::None),
+            "above" | "abovewithdelims" => None,
+            _ => return Ok(None),
+        };
+        self.at += 1 + name.len();
+        let (left, right) = if name == "choose" {
+            // `\choose` is `\atopwithdelims()`.
+            (
+                delimiter_char(b'(').expect("the parenthesis is a delimiter"),
+                delimiter_char(b')').expect("the parenthesis is a delimiter"),
+            )
+        } else if delimited {
+            (
+                self.delimiter("a delimiter after a fraction command")?,
+                self.delimiter("a delimiter after a fraction command")?,
+            )
+        } else {
+            (Delimiter::NULL, Delimiter::NULL)
+        };
+        let bar = match bar {
+            Some(bar) => bar,
+            None => Bar::Thickness(self.dimension("a thickness")?),
+        };
+        Ok(Some(BarSpec { bar, left, right }))
     }
 
-    /// The fraction bar at the cursor, if the control word is one of the
-    /// three.  The name is returned so that the caller knows how far to
-    /// advance without holding a borrow of the source.
+    /// The infix fraction command at the cursor, if the control word is one
+    /// of the seven.  The name is returned so that the caller knows how far
+    /// to advance without holding a borrow of the source.
     fn peek_word(&self) -> Option<&'static str> {
         if self.peek() != Some(b'\\') {
             return None;
@@ -371,6 +396,10 @@ impl Parser<'_> {
             b"over" => Some("over"),
             b"atop" => Some("atop"),
             b"above" => Some("above"),
+            b"choose" => Some("choose"),
+            b"overwithdelims" => Some("overwithdelims"),
+            b"atopwithdelims" => Some("atopwithdelims"),
+            b"abovewithdelims" => Some("abovewithdelims"),
             _ => None,
         }
     }
@@ -660,11 +689,15 @@ impl Parser<'_> {
             "frac" => self.fraction(Bar::Default, None).map(Some),
             "dfrac" => self.fraction(Bar::Default, Some(Style::Display)).map(Some),
             "tfrac" => self.fraction(Bar::Default, Some(Style::Text)).map(Some),
-            "binom" | "genfrac" | "choose" | "overwithdelims" | "atopwithdelims"
-            | "abovewithdelims" => Err(Error::Unsupported {
-                what: "fractions with delimiters",
-                at,
-            }),
+            "binom" => self.binomial().map(Some),
+            "genfrac" => self.genfrac().map(Some),
+            // These are infix: the list loop has already handled them.
+            "choose" | "overwithdelims" | "atopwithdelims" | "abovewithdelims" => {
+                Err(Error::Unsupported {
+                    what: "a fraction command away from its list",
+                    at,
+                })
+            }
             "sqrt" => {
                 self.space();
                 if self.peek() == Some(b'[') {
@@ -810,11 +843,7 @@ impl Parser<'_> {
         let denominator = self.fraction_field("a denominator")?;
         let fraction = Item::Atom(Atom::new(
             Class::Inner,
-            Nucleus::Fraction(Box::new(Fraction {
-                numerator,
-                denominator,
-                bar,
-            })),
+            Nucleus::Fraction(Box::new(Fraction::new(numerator, denominator, bar))),
         ));
         let mut items = Vec::new();
         if let Some(style) = style {
@@ -822,6 +851,137 @@ impl Parser<'_> {
         }
         items.push(fraction);
         Ok(Item::Atom(Atom::new(Class::Ord, Nucleus::List(items))))
+    }
+
+    /// `\binom{n}{k}`: `\genfrac()(){0pt}{}` (LaTeX's definition).
+    fn binomial(&mut self) -> Result<Item, Error> {
+        let numerator = self.fraction_field("a numerator")?;
+        let denominator = self.fraction_field("a denominator")?;
+        let mut fraction = Fraction::new(numerator, denominator, Bar::None);
+        fraction.left = delimiter_char(b'(').expect("the parenthesis is a delimiter");
+        fraction.right = delimiter_char(b')').expect("the parenthesis is a delimiter");
+        Ok(Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::List(vec![Item::Atom(Atom::new(
+                Class::Inner,
+                Nucleus::Fraction(Box::new(fraction)),
+            ))]),
+        )))
+    }
+
+    /// `\genfrac{left}{right}{thickness}{style}{num}{den}`.
+    ///
+    /// Each of the first four arguments is a braced field; an empty one
+    /// means "the default": no delimiter, the default rule, and the style
+    /// the formula is already in.
+    fn genfrac(&mut self) -> Result<Item, Error> {
+        let left = self.genfrac_delimiter()?;
+        let right = self.genfrac_delimiter()?;
+        let bar = self.genfrac_bar()?;
+        let style = self.genfrac_style()?;
+        let numerator = self.fraction_field("a numerator")?;
+        let denominator = self.fraction_field("a denominator")?;
+        let fraction = Fraction {
+            numerator,
+            denominator,
+            bar,
+            left,
+            right,
+        };
+        let mut items = Vec::new();
+        if let Some(style) = style {
+            items.push(Item::Style(style));
+        }
+        items.push(Item::Atom(Atom::new(
+            Class::Inner,
+            Nucleus::Fraction(Box::new(fraction)),
+        )));
+        Ok(Item::Atom(Atom::new(Class::Ord, Nucleus::List(items))))
+    }
+
+    /// The braced delimiter of a `\genfrac`, or none when it is empty.
+    fn genfrac_delimiter(&mut self) -> Result<Delimiter, Error> {
+        self.space();
+        let at = self.at;
+        if self.peek() != Some(b'{') {
+            return Err(Error::MissingArgument {
+                what: "a delimiter in \\genfrac",
+                at,
+            });
+        }
+        self.at += 1;
+        self.space();
+        if self.peek() == Some(b'}') {
+            self.at += 1;
+            return Ok(Delimiter::NULL);
+        }
+        let delimiter = self.delimiter("a delimiter in \\genfrac")?;
+        self.close_brace()?;
+        Ok(delimiter)
+    }
+
+    /// The braced thickness of a `\genfrac`: empty for the default rule.
+    fn genfrac_bar(&mut self) -> Result<Bar, Error> {
+        self.space();
+        let at = self.at;
+        if self.peek() != Some(b'{') {
+            return Err(Error::MissingArgument {
+                what: "a thickness in \\genfrac",
+                at,
+            });
+        }
+        self.at += 1;
+        self.space();
+        if self.peek() == Some(b'}') {
+            self.at += 1;
+            return Ok(Bar::Default);
+        }
+        let thickness = self.dimension("a thickness in \\genfrac")?;
+        self.close_brace()?;
+        Ok(Bar::Thickness(thickness))
+    }
+
+    /// The braced style number of a `\genfrac`: empty keeps the current one.
+    fn genfrac_style(&mut self) -> Result<Option<Style>, Error> {
+        self.space();
+        let at = self.at;
+        if self.peek() != Some(b'{') {
+            return Err(Error::MissingArgument {
+                what: "a style in \\genfrac",
+                at,
+            });
+        }
+        self.at += 1;
+        self.space();
+        if self.peek() == Some(b'}') {
+            self.at += 1;
+            return Ok(None);
+        }
+        let style = match self.peek() {
+            Some(b'0') => Style::Display,
+            Some(b'1') => Style::Text,
+            Some(b'2') => Style::Script,
+            Some(b'3') => Style::ScriptScript,
+            _ => {
+                return Err(Error::Unsupported {
+                    what: "a style other than 0 to 3",
+                    at: self.at,
+                });
+            }
+        };
+        self.at += 1;
+        self.close_brace()?;
+        Ok(Some(style))
+    }
+
+    /// The `}` that ends a `\genfrac` argument.
+    fn close_brace(&mut self) -> Result<(), Error> {
+        self.space();
+        if self.peek() != Some(b'}') {
+            return Err(Error::Unbalanced { at: self.at });
+        }
+        self.at += 1;
+        Ok(())
     }
 
     /// One field of `\frac`: a braced group or a single token.

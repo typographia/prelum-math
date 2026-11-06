@@ -248,9 +248,9 @@ fn a_class_command_in_a_script_is_an_error() {
 #[test]
 fn rule_success_an_unsupported_construct_is_an_error() {
     assert!(matches!(
-        Formula::parse(r"\binom{1}{2}"),
+        Formula::parse(r"\text{abc}"),
         Err(Error::Unsupported {
-            what: "fractions with delimiters",
+            what: "text in math",
             ..
         })
     ));
@@ -293,5 +293,5 @@ fn render_sets_the_formula_the_way_the_list_does() {
     assert_eq!(inline.list.len(), display.list.len());
 
     // A formula that does not parse does not set.
-    assert!(render(r"\binom{1}{2}", false, &fonts).is_err());
+    assert!(render(r"\text{abc}", false, &fonts).is_err());
 }

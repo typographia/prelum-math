@@ -34,6 +34,16 @@ impl Delimiter {
     pub const fn new(small: MathChar, large: MathChar) -> Delimiter {
         Delimiter { small, large }
     }
+
+    /// The null delimiter, which draws nothing and takes the width of
+    /// `\nulldelimiterspace` (tex.web:13917).
+    pub const NULL: Delimiter = Delimiter::new(MathChar::new(0, 0), MathChar::new(0, 0));
+}
+
+impl Default for Delimiter {
+    fn default() -> Delimiter {
+        Delimiter::NULL
+    }
 }
 
 /// The radical sign: `\radical"270370`, which is what plain TeX's `\sqrt`

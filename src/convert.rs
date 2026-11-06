@@ -856,7 +856,19 @@ fn make_fraction(
     // The vlist's own dimensions are the ones make_fraction states, not the
     // ones vpack would compute from the stack.
     v.dims = Dimensions::new(width, height, depth);
-    Node::VList(v)
+
+    // @<Put the fraction into a box with its delimiters@> (tex.web:14656):
+    // the delimiters always take part, and a null one is a box as wide as
+    // `\nulldelimiterspace`.
+    let delta = if display {
+        extension_param(fonts, style.size(), DELIM1)
+    } else {
+        extension_param(fonts, style.size(), DELIM2)
+    };
+    let left = var_delimiter(fraction.left, style, delta, fonts, params);
+    let right = var_delimiter(fraction.right, style, delta, fonts, params);
+    let list = vec![Node::HList(left), Node::VList(v), Node::HList(right)];
+    Node::HList(HList::packed(list, Target::Natural))
 }
 
 /// `make_radical` (tex.web:14476): the body under a radical sign, with the
@@ -1227,13 +1239,15 @@ const SUB1: usize = 15; // mathsy(16)
 const SUB2: usize = 16; // mathsy(17)
 const SUP_DROP: usize = 17; // mathsy(18)
 const SUB_DROP: usize = 18; // mathsy(19)
+const DELIM1: usize = 19; // mathsy(20)
+const DELIM2: usize = 20; // mathsy(21)
+pub(crate) const AXIS_HEIGHT: usize = 21; // mathsy(22)
 const RULE_THICKNESS: usize = 7; // mathex(8)
 const BIG_OP_SPACING1: usize = 8; // mathex(9)
 const BIG_OP_SPACING2: usize = 9; // mathex(10)
 const BIG_OP_SPACING3: usize = 10; // mathex(11)
 const BIG_OP_SPACING4: usize = 11; // mathex(12)
 const BIG_OP_SPACING5: usize = 12; // mathex(13)
-pub(crate) const AXIS_HEIGHT: usize = 21; // mathsy(22)
 
 /// A math-symbol parameter: family two at `size` (tex.web:13816).
 pub(crate) fn symbol_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {

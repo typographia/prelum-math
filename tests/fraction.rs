@@ -12,11 +12,7 @@ use prelum_math::{Atom, Bar, Class, Error, Formula, Fraction, Item, Nucleus, Sty
 fn fraction(bar: Bar, numerator: Vec<Item>, denominator: Vec<Item>) -> Item {
     Item::Atom(Atom::new(
         Class::Inner,
-        Nucleus::Fraction(Box::new(Fraction {
-            numerator,
-            denominator,
-            bar,
-        })),
+        Nucleus::Fraction(Box::new(Fraction::new(numerator, denominator, bar))),
     ))
 }
 
@@ -31,11 +27,15 @@ fn as_fraction(item: &Item) -> &Fraction {
     }
 }
 
-/// The vlist a fraction is set into.
+/// The vlist a fraction is set into: the middle of the left delimiter, the
+/// vlist itself and the right delimiter.
 fn vlist(nodes: &[Node]) -> &prelum_box::VList {
     match nodes.last() {
-        Some(Node::VList(list)) => list,
-        other => panic!("the fraction is a vlist, not {other:?}"),
+        Some(Node::HList(boxed)) => match boxed.list.get(1) {
+            Some(Node::VList(list)) => list,
+            other => panic!("the fraction is a vlist, not {other:?}"),
+        },
+        other => panic!("the fraction is a box, not {other:?}"),
     }
 }
 

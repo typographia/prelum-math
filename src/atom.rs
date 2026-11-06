@@ -123,6 +123,24 @@ pub struct Fraction {
     pub denominator: Vec<Item>,
     /// The line.
     pub bar: Bar,
+    /// The delimiter on the left: `(` for `\binom`, nothing for `\over`.
+    pub left: Delimiter,
+    /// The delimiter on the right.
+    pub right: Delimiter,
+}
+
+impl Fraction {
+    /// A fraction with no delimiters, the way `\over` makes one.
+    #[must_use]
+    pub fn new(numerator: Vec<Item>, denominator: Vec<Item>, bar: Bar) -> Fraction {
+        Fraction {
+            numerator,
+            denominator,
+            bar,
+            left: Delimiter::NULL,
+            right: Delimiter::NULL,
+        }
+    }
 }
 
 /// A field attached by `^` or `_` (tex.web:13505, `supscr` and `subscr`).
