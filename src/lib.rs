@@ -34,6 +34,7 @@ pub mod atom;
 pub mod convert;
 pub mod delim;
 pub mod fonts;
+pub mod mathml;
 pub mod parse;
 pub mod style;
 mod symbols;
@@ -47,5 +48,6 @@ pub use atom::{
 pub use convert::{mlist_to_hlist, Parameters};
 pub use delim::{var_delimiter, Delimiter, RADICAL};
 pub use fonts::{Families, MathFonts};
+pub use mathml::to_mathml;
 pub use parse::{render, Error, Formula};
 pub use style::{Size, Style};

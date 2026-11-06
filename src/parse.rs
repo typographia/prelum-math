@@ -1745,7 +1745,7 @@ fn command_code(name: &str) -> Option<u16> {
 ///
 /// A Markdown author may write `α` instead of `\alpha`; the character is read
 /// as the command so that both spellings set the same glyph.
-const UNICODE: &[(char, &str)] = &[
+pub(crate) const UNICODE: &[(char, &str)] = &[
     ('α', "alpha"),
     ('β', "beta"),
     ('γ', "gamma"),
