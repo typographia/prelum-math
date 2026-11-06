@@ -48,7 +48,7 @@ fn font_with_axis(axis: u32) -> Tfm {
     let italic_at = height_at + nh * 4 + nd * 4;
     put32(&mut b, italic_at + 4, 0x0002_0000); // 0.125em
     let param_at = italic_at + ni * 4 + ne * 4;
-    put32(&mut b, param_at + 6 * 4, 0x0010_0000); // quad: one em
+    put32(&mut b, param_at + 5 * 4, 0x0010_0000); // quad: one em
     put32(&mut b, param_at + 21 * 4, axis);
     Tfm::parse(&b).expect("the font is valid")
 }

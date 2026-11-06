@@ -73,7 +73,7 @@ fn font(quad: u32) -> Tfm {
     put32(&mut b, ext_at, 0x7100_7273); // top 0x71, no mid, bottom 0x72, module 0x73
     let param_at = ext_at + ne * 4;
     for (index, value) in [
-        (6, quad),
+        (5, quad),
         (7, 0x0000_8000),  // rule thickness: 0.03125em
         (11, 0x0006_0000), // null delimiter space: 0.375em
         (21, 0x0004_0000), // axis height: 0.25em

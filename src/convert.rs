@@ -1346,7 +1346,7 @@ fn make_big_delimiter(
 /// rules around the body, with the vertical ones reaching through the
 /// padding so the corners meet.
 fn make_fbox(body: &[Item], style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
-    let em = symbol_param(fonts, style.size(), 6);
+    let em = symbol_param(fonts, style.size(), 5);
     let rule = (em * 4 / 100).max(1);
     let pad = em * 3 / 10;
     let inner = mlist_to_hlist(body, style, fonts, params);
@@ -1392,7 +1392,7 @@ fn make_cancel(
     let width = inner.dims.width.max(1);
     let height = inner.dims.height;
     let depth = inner.dims.depth;
-    let em = symbol_param(fonts, style.size(), 6);
+    let em = symbol_param(fonts, style.size(), 5);
     let thick = (em / 20).max(1);
     let single = matches!(
         body,
@@ -1474,7 +1474,7 @@ fn make_array(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> Node {
-    let em = symbol_param(fonts, style.size(), 6);
+    let em = symbol_param(fonts, style.size(), 5);
     let column_sep = em / 2;
     let baselineskip = em * 12 / 10;
     let lineskip = em / 10;
@@ -1588,7 +1588,7 @@ fn make_stack(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> Node {
-    let em = symbol_param(fonts, style.size(), 6);
+    let em = symbol_param(fonts, style.size(), 5);
     let baselineskip = em * 6 / 10;
     let lineskip = em / 10;
     let mut boxes: Vec<HList> = lines
@@ -1834,7 +1834,7 @@ pub(crate) fn extension_param(fonts: &impl MathFonts, size: Size, index: usize) 
 /// symbol font — family 2 — at the current size.  A slot that holds the null
 /// font has no parameters, so the unit is zero, as it is in TeX.
 fn cur_mu(style: Style, fonts: &impl MathFonts) -> Scaled {
-    symbol_param(fonts, style.size(), 6) / 18
+    symbol_param(fonts, style.size(), 5) / 18
 }
 
 /// `math_glue` (tex.web:14098): a glue in math units becomes scaled points.

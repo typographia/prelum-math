@@ -35,7 +35,7 @@ fn font() -> Tfm {
     let italic_at = depth_at + 2 * 4;
     put32(&mut b, italic_at + 4, 0x0002_0000);
     let param_at = italic_at + 2 * 4;
-    put32(&mut b, param_at + 6 * 4, 0x0010_0000);
+    put32(&mut b, param_at + 5 * 4, 0x0010_0000);
     Tfm::parse(&b).expect("the font is valid")
 }
 
