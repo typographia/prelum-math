@@ -30,7 +30,7 @@ use core::fmt;
 
 use prelum_box::{Glue, HList, Scaled};
 
-use crate::atom::{Atom, Bar, Class, Fraction, Item, LeftRight, MathChar, Nucleus, Script};
+use crate::atom::{Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Script};
 use crate::convert::{mlist_to_hlist, Parameters};
 use crate::delim::Delimiter;
 use crate::fonts::MathFonts;
@@ -262,6 +262,30 @@ impl Parser<'_> {
                                 bar,
                             })),
                         ))]);
+                    }
+                    if let Some((limits, len)) = self.limit_switch() {
+                        // `\limits` and `\nolimits` describe the operator in
+                        // front of them, not an item of their own
+                        // (tex.web:22024).
+                        let at = self.at;
+                        self.at += len;
+                        let Some(Item::Atom(atom)) = items.last_mut() else {
+                            return Err(Error::Unsupported {
+                                what: "a limit control with no operator in front of it",
+                                at,
+                            });
+                        };
+                        if atom.class != Class::Op {
+                            return Err(Error::Unsupported {
+                                what: "a limit control after something that is not an operator",
+                                at,
+                            });
+                        }
+                        atom.limits = limits;
+                        // The scripts that follow belong to the operator,
+                        // not to a dummy atom.
+                        self.scripts(&mut items)?;
+                        continue;
                     }
                     if let Some(item) = self.command()? {
                         items.push(item);
@@ -691,7 +715,12 @@ impl Parser<'_> {
                 what: "environments",
                 at,
             }),
-            "limits" | "nolimits" => Err(Error::Unsupported { what: "limits", at }),
+            // A limit control only means something after an operator, which
+            // the list loop has already handled; here it is out of place.
+            "limits" | "nolimits" => Err(Error::Unsupported {
+                what: "a limit control away from its operator",
+                at,
+            }),
             _ => {
                 let raw = command_code(name).ok_or_else(|| Error::UnknownCommand {
                     name: format!("\\{name}"),
@@ -796,6 +825,18 @@ impl Parser<'_> {
                 Ok(vec![item])
             }
             Some(_) => Ok(vec![self.character()?]),
+        }
+    }
+
+    /// `\limits` or `\nolimits`, if the cursor is at one of them, with the
+    /// number of bytes it takes.
+    fn limit_switch(&self) -> Option<(Limits, usize)> {
+        if self.at_command("nolimits") {
+            Some((Limits::Never, 1 + "nolimits".len()))
+        } else if self.at_command("limits") {
+            Some((Limits::Always, 1 + "limits".len()))
+        } else {
+            None
         }
     }
 

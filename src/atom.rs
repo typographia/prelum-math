@@ -125,6 +125,19 @@ pub enum Script {
     List(Vec<Item>),
 }
 
+/// Where an operator puts its scripts (tex.web:13454, `subtype`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Limits {
+    /// Above and below in display style, beside it in the others: what a
+    /// large operator does unless a command says otherwise.
+    #[default]
+    Normal,
+    /// Above and below in every style (`\limits`).
+    Always,
+    /// Beside it in every style (`\nolimits`).
+    Never,
+}
+
 /// An atom: a class, a nucleus and the scripts attached to it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Atom {
@@ -136,6 +149,8 @@ pub struct Atom {
     pub sub: Option<Script>,
     /// The field attached with `^`, if any.
     pub sup: Option<Script>,
+    /// Where an operator puts its scripts.
+    pub limits: Limits,
 }
 
 impl Atom {
@@ -147,6 +162,7 @@ impl Atom {
             nucleus,
             sub: None,
             sup: None,
+            limits: Limits::Normal,
         }
     }
 

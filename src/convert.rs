@@ -13,8 +13,9 @@
 use prelum_box::{
     Dimensions, Glue, Glyph, HList, Node, Order, Rule, Scaled, Target, VList, MAX_DIMEN,
 };
+use prelum_font_tfm::Tag;
 
-use crate::atom::{Atom, Bar, Class, Fraction, Item, LeftRight, Nucleus, Script};
+use crate::atom::{Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Script};
 use crate::delim::var_delimiter;
 use crate::fonts::MathFonts;
 use crate::style::{Size, Style};
@@ -120,8 +121,20 @@ fn mlist_to_hlist_measured(
                     }
                 }
                 let start = list.len();
-                let delta = append_nucleus(&mut list, atom, style, fonts, params);
-                if atom.has_scripts() {
+                let delta;
+                let mut scripts = atom.has_scripts();
+                if atom.class == Class::Op {
+                    let op = make_op(atom, style, fonts, params);
+                    list.extend(op.nodes);
+                    delta = op.delta;
+                    // With the limits above and below, the scripts are
+                    // already in the box and `make_scripts` must not touch
+                    // them (tex.web:14416).
+                    scripts &= !op.limits;
+                } else {
+                    delta = append_nucleus(&mut list, atom, style, fonts, params);
+                }
+                if scripts {
                     make_scripts(&mut list, start, atom, delta, style, fonts, params);
                 }
                 let dims = HList::natural(&list[start..]);
@@ -257,6 +270,201 @@ fn append_nucleus(
             }
         }
     }
+}
+
+/// What an operator's nucleus became.
+struct Operator {
+    /// The nodes that stand for the atom: one box, or the vlist of a
+    /// displayed operator and its limits.
+    nodes: Vec<Node>,
+    /// The offset between a subscript and a superscript, as `make_op`
+    /// returns it.
+    delta: Scaled,
+    /// Whether the scripts were set above and below, in which case they are
+    /// already in `nodes`.
+    limits: bool,
+}
+
+/// `make_op` (tex.web:14679): center an operator on the axis, enlarge it in
+/// display style, and put its scripts above and below when the limits are
+/// displayed.
+///
+/// A single-character nucleus is set as a box of its own so that it can be
+/// centered: the box carries a shift of half its height minus depth, less
+/// the axis, which is what puts the operator on the axis.  In display style
+/// the character is first replaced by the next one in its font's list, which
+/// is how cmex10 offers a larger `\sum`.
+fn make_op(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Parameters) -> Operator {
+    // `normal` means display style decides (tex.web:14684).
+    let limits = match atom.limits {
+        Limits::Always => true,
+        Limits::Never => false,
+        Limits::Normal => style.code() < Style::Text.code(),
+    };
+
+    let (body, delta) = match &atom.nucleus {
+        Nucleus::Char(ch) => {
+            let ch = enlarge(*ch, style, fonts);
+            let delta = italic(ch, style, fonts);
+            let mut boxed = clean_box(&Script::Char(ch), style, fonts, params);
+            if atom.sub.is_some() && !limits {
+                // The correction becomes the superscript's offset instead of
+                // standing after the character (tex.web:14696).
+                boxed.dims.width -= delta;
+            }
+            boxed.shift = (boxed.dims.height - boxed.dims.depth) / 2
+                - symbol_param(fonts, style.size(), AXIS_HEIGHT);
+            (boxed, delta)
+        }
+        // Any other nucleus is not a character and is not centered; when
+        // the limits are beside it, the ordinary path still applies.
+        _ if !limits => {
+            let mut nodes = Vec::new();
+            let delta = append_nucleus(&mut nodes, atom, style, fonts, params);
+            return Operator {
+                nodes,
+                delta,
+                limits: false,
+            };
+        }
+        _ => (nucleus_box(atom, style, fonts, params), 0),
+    };
+
+    if !limits {
+        return Operator {
+            nodes: vec![Node::HList(body)],
+            delta,
+            limits: false,
+        };
+    }
+    Operator {
+        nodes: vec![limit_box(atom, body, delta, style, fonts, params)],
+        delta,
+        limits: true,
+    }
+}
+
+/// @<Construct a box with limits above and below it@> (tex.web:14710).
+///
+/// The three parts are made equally wide, and the limits are skewed by half
+/// the italic correction so that they follow the slant of the operator.  The
+/// spaces are the five `big_op_spacing` parameters, measured from the
+/// operator's own height and depth.
+fn limit_box(
+    atom: &Atom,
+    body: HList,
+    delta: Scaled,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Node {
+    let mut sup = atom
+        .sup
+        .as_ref()
+        .map(|field| clean_box(field, style.sup(), fonts, params));
+    let mut sub = atom
+        .sub
+        .as_ref()
+        .map(|field| clean_box(field, style.sub(), fonts, params));
+
+    let mut width = body.dims.width;
+    if let Some(boxed) = &sup {
+        width = width.max(boxed.dims.width);
+    }
+    if let Some(boxed) = &sub {
+        width = width.max(boxed.dims.width);
+    }
+    let body = rebox(body, width);
+    let mut height = body.dims.height;
+    let mut depth = body.dims.depth;
+
+    if let Some(boxed) = &mut sup {
+        *boxed = rebox(boxed.clone(), width);
+        boxed.shift = delta / 2;
+    }
+    if let Some(boxed) = &mut sub {
+        *boxed = rebox(boxed.clone(), width);
+        boxed.shift = -(delta / 2);
+    }
+
+    let spacing5 = extension_param(fonts, style.size(), BIG_OP_SPACING5);
+    let mut list = Vec::new();
+    if let Some(boxed) = sup {
+        let spacing1 = extension_param(fonts, style.size(), BIG_OP_SPACING1);
+        let spacing3 = extension_param(fonts, style.size(), BIG_OP_SPACING3);
+        let shift_up = (spacing3 - boxed.dims.depth).max(spacing1);
+        height += spacing5 + boxed.dims.height + boxed.dims.depth + shift_up;
+        list.push(Node::Kern(spacing5));
+        list.push(Node::HList(boxed));
+        list.push(Node::Kern(shift_up));
+    }
+    list.push(Node::HList(body));
+    if let Some(boxed) = sub {
+        let spacing2 = extension_param(fonts, style.size(), BIG_OP_SPACING2);
+        let spacing4 = extension_param(fonts, style.size(), BIG_OP_SPACING4);
+        let shift_down = (spacing4 - boxed.dims.height).max(spacing2);
+        depth += spacing5 + boxed.dims.height + boxed.dims.depth + shift_down;
+        list.push(Node::Kern(shift_down));
+        list.push(Node::HList(boxed));
+        list.push(Node::Kern(spacing5));
+    }
+
+    let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
+    v.dims = Dimensions::new(width, height, depth);
+    Node::VList(v)
+}
+
+/// The operator's nucleus as a clean box at `style`.
+fn nucleus_box(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Parameters) -> HList {
+    match &atom.nucleus {
+        Nucleus::Char(ch) => clean_box(&Script::Char(*ch), style, fonts, params),
+        Nucleus::List(items) => mlist_to_hlist(items, style, fonts, params),
+        Nucleus::Node(node) => HList::packed(vec![node.clone()], Target::Natural),
+        Nucleus::Empty => HList::packed(Vec::new(), Target::Natural),
+        // A fraction or a radical already lays out as one box.
+        _ => {
+            let mut nodes = Vec::new();
+            append_nucleus(&mut nodes, atom, style, fonts, params);
+            HList::packed(nodes, Target::Natural)
+        }
+    }
+}
+
+/// In display style a character with a list tag is replaced by the next
+/// character in the list, when the font has it (tex.web:14688).
+fn enlarge(ch: MathChar, style: Style, fonts: &impl MathFonts) -> MathChar {
+    if style.code() >= Style::Text.code() {
+        return ch;
+    }
+    let Some((_, tfm)) = fonts.font(style.size(), ch.family) else {
+        return ch;
+    };
+    let Ok(code) = u16::try_from(ch.ch) else {
+        return ch;
+    };
+    let Some(info) = tfm.char_info(code) else {
+        return ch;
+    };
+    if info.tag != Tag::List {
+        return ch;
+    }
+    let next = u32::from(info.remainder);
+    match u16::try_from(next) {
+        Ok(code) if tfm.char_info(code).is_some() => MathChar::new(ch.family, next),
+        _ => ch,
+    }
+}
+
+/// The italic correction of a character at `style`, or zero.
+fn italic(ch: MathChar, style: Style, fonts: &impl MathFonts) -> Scaled {
+    fonts
+        .font(style.size(), ch.family)
+        .and_then(|(_, tfm)| {
+            u16::try_from(ch.ch)
+                .ok()
+                .and_then(|code| tfm.char_info(code))
+        })
+        .map_or(0, |info| info.italic)
 }
 
 /// `make_scripts` (tex.web:14883): attach the sub- and superscript of `atom`
@@ -559,13 +767,20 @@ fn clean_box_items(
 
 /// `clean_box` (tex.web:14173): a script field set at `style`, with no shift.
 fn clean_box(field: &Script, style: Style, fonts: &impl MathFonts, params: &Parameters) -> HList {
-    match field {
+    let mut boxed = match field {
         Script::Char(ch) => {
             let atom = Atom::new(Class::Ord, Nucleus::Char(*ch));
             mlist_to_hlist(&[Item::Atom(atom)], style, fonts, params)
         }
         Script::List(items) => mlist_to_hlist(items, style, fonts, params),
+    };
+    // @<Simplify a trivial box@> (tex.web:14202): the italic correction
+    // after a lone character is not needed inside the box.  The width it
+    // made stays in the dimensions.
+    if matches!(boxed.list.as_slice(), [Node::Glyph(_), Node::Kern(_)]) {
+        boxed.list.pop();
     }
+    boxed
 }
 
 /// Whether the nodes of a nucleus are a single character, which is what
@@ -590,6 +805,11 @@ const SUB2: usize = 16; // mathsy(17)
 const SUP_DROP: usize = 17; // mathsy(18)
 const SUB_DROP: usize = 18; // mathsy(19)
 const RULE_THICKNESS: usize = 7; // mathex(8)
+const BIG_OP_SPACING1: usize = 8; // mathex(9)
+const BIG_OP_SPACING2: usize = 9; // mathex(10)
+const BIG_OP_SPACING3: usize = 10; // mathex(11)
+const BIG_OP_SPACING4: usize = 11; // mathex(12)
+const BIG_OP_SPACING5: usize = 12; // mathex(13)
 pub(crate) const AXIS_HEIGHT: usize = 21; // mathsy(22)
 
 /// A math-symbol parameter: family two at `size` (tex.web:13816).
