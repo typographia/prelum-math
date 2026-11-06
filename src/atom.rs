@@ -280,6 +280,9 @@ pub enum Item {
     MuKern(Scaled),
     /// A kern in scaled points.
     Kern(Scaled),
+    /// `\nonscript`: a zero-width glue that drops the glue or kern after it
+    /// in script styles (tex.web:14391).
+    NonScript,
     /// A `\middle` delimiter, sized like the `\left`/`\right` pair it stands
     /// in (e-TeX's `middle_noad`).
     Middle(Delimiter),

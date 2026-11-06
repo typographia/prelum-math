@@ -123,8 +123,17 @@ fn mlist_to_hlist_measured(
     // its position in the list is recorded and the delimiter is put there
     // once the size is known.
     let mut middles: Vec<(usize, Delimiter)> = Vec::new();
+    // `\nonscript` suppresses the glue or kern immediately after it in
+    // script styles (tex.web:14391).
+    let mut suppress_next = false;
 
     for item in items {
+        if suppress_next {
+            suppress_next = false;
+            if matches!(item, Item::MuGlue(_) | Item::MuKern(_) | Item::Kern(_)) {
+                continue;
+            }
+        }
         match item {
             // A style node changes the style and is not put in the list; the
             // class of the atom before it still counts (tex.web:14943).
@@ -171,6 +180,11 @@ fn mlist_to_hlist_measured(
             Item::MuGlue(glue) => list.push(Node::Glue(math_glue(*glue, cur_mu(style, fonts)))),
             Item::MuKern(kern) => list.push(Node::Kern(mu_mult(*kern, cur_mu(style, fonts)))),
             Item::Kern(kern) => list.push(Node::Kern(*kern)),
+            Item::NonScript => {
+                // The node itself is zero-width; only its effect on the
+                // following glue or kern matters (tex.web:14405).
+                suppress_next = style.is_script_or_smaller();
+            }
             Item::Middle(delimiter) => middles.push((list.len(), *delimiter)),
             Item::Penalty(value) => list.push(Node::Penalty(*value)),
         }

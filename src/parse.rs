@@ -443,11 +443,9 @@ impl Parser<'_> {
         }
     }
 
-    /// A dimension: a number, an optional fraction, and a unit.
-    ///
-    /// The units are the ones TeX knows; `em` and `ex` need a font, which
-    /// this crate does not have at parse time.
-    fn dimension(&mut self, what: &'static str) -> Result<Scaled, Error> {
+    /// A number with an optional decimal part: the numerator, its scale,
+    /// and whether it was negated.
+    fn number(&mut self, what: &'static str) -> Result<(i128, i128, bool), Error> {
         self.space();
         let at = self.at;
         let negative = match self.peek() {
@@ -488,6 +486,16 @@ impl Parser<'_> {
         if !digits {
             return Err(Error::MissingArgument { what, at });
         }
+        Ok((whole * scale + fraction, scale, negative))
+    }
+
+    /// A dimension: a number, an optional fraction, and a unit.
+    ///
+    /// The units are the ones TeX knows; `em` and `ex` need a font, which
+    /// this crate does not have at parse time.
+    fn dimension(&mut self, what: &'static str) -> Result<Scaled, Error> {
+        let at = self.at;
+        let (numerator, scale, negative) = self.number(what)?;
         self.space();
         let start = self.at;
         while matches!(self.peek(), Some(byte) if byte.is_ascii_alphabetic()) {
@@ -520,7 +528,6 @@ impl Parser<'_> {
         };
         // A point is 65536 scaled points, so the value is the number times
         // the unit, rounded to the nearest scaled point.
-        let numerator = whole * scale + fraction;
         let product = numerator * num * 65536;
         let divisor = scale * den;
         let mut value = (product + divisor / 2) / divisor;
@@ -531,6 +538,62 @@ impl Parser<'_> {
             what: "a dimension this large",
             at,
         })
+    }
+
+    /// A dimension in math units: a number followed by `mu`.
+    ///
+    /// The result is in the "mu-scaled" units `Item::MuGlue` and
+    /// `Item::MuKern` use, where 65536 is one mu; `mu_mult` turns it into
+    /// scaled points at layout time (tex.web:14091).
+    fn mu_dimension(&mut self, what: &'static str) -> Result<Scaled, Error> {
+        let at = self.at;
+        let (numerator, scale, negative) = self.number(what)?;
+        self.space();
+        if !self.source[self.at..].starts_with(b"mu") {
+            return Err(Error::Unsupported {
+                what: "a unit other than mu",
+                at: self.at,
+            });
+        }
+        self.at += 2;
+        let mut value = (numerator * 65536 + scale / 2) / scale;
+        if negative {
+            value = -value;
+        }
+        Scaled::try_from(value).map_err(|_| Error::Unsupported {
+            what: "a dimension this large",
+            at,
+        })
+    }
+
+    /// The glue of `\mskip`: a width in mu, with optional finite `plus` and
+    /// `minus` components.  Infinite stretch needs an order the crate does
+    /// not model here.
+    fn mu_glue(&mut self) -> Result<Glue, Error> {
+        let width = self.mu_dimension("a mu skip")?;
+        let mut stretch = 0;
+        let mut shrink = 0;
+        if self.eat_word(b"plus") {
+            stretch = self.mu_dimension("a stretch")?;
+        }
+        if self.eat_word(b"minus") {
+            shrink = self.mu_dimension("a shrink")?;
+        }
+        Ok(Glue::new(width, stretch, shrink))
+    }
+
+    /// Consume the plain word `word` if it stands at the cursor and is not
+    /// the start of a longer word.
+    fn eat_word(&mut self, word: &[u8]) -> bool {
+        self.space();
+        if self.source[self.at..].starts_with(word)
+            && !matches!(self.source.get(self.at + word.len()), Some(byte) if byte.is_ascii_alphabetic())
+        {
+            self.at += word.len();
+            true
+        } else {
+            false
+        }
     }
 
     /// Attach the `^` and `_` fields that follow the last item.
@@ -725,6 +788,10 @@ impl Parser<'_> {
                 4 * 65536,
             )))),
             "thickspace" => Ok(Some(Item::MuGlue(Glue::new(5 * 65536, 5 * 65536, 0)))),
+            "mskip" => self.mu_glue().map(Item::MuGlue).map(Some),
+            "mkern" => self.mu_dimension("a mu kern").map(Item::MuKern).map(Some),
+            "kern" => self.dimension("a kern").map(Item::Kern).map(Some),
+            "nonscript" => Ok(Some(Item::NonScript)),
             "frac" => self.fraction(Bar::Default, None).map(Some),
             "dfrac" => self.fraction(Bar::Default, Some(Style::Display)).map(Some),
             "tfrac" => self.fraction(Bar::Default, Some(Style::Text)).map(Some),
