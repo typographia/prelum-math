@@ -131,3 +131,20 @@ fn an_environment_is_a_table() {
         cases.matches("</mrow>").count()
     );
 }
+
+#[test]
+fn rule_success_a_box_is_written_as_its_material() {
+    use prelum_box::{Dimensions, HList, Node, Target};
+    use prelum_math::{Atom, Class, Item, Nucleus};
+
+    // A box the interpreter built has no math structure of its own: the
+    // glyphs inside it are what a reader needs.
+    let glyph = Node::glyph(7, u32::from(b'x'), Dimensions::new(65_536, 65_536, 0));
+    let boxed = HList::packed(vec![glyph], Target::Natural);
+    let items = vec![Item::Atom(Atom::new(
+        Class::Ord,
+        Nucleus::Node(Node::HList(boxed)),
+    ))];
+    let out = to_mathml(&items, false);
+    assert!(out.contains("<mi>x</mi>"), "{out}");
+}

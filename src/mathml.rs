@@ -13,6 +13,8 @@
 
 use core::fmt::Write;
 
+use prelum_box::Node;
+
 use crate::atom::{
     ArrayKind, Atom, Bar, CancelKind, Class, Fraction, Item, Limits, MathChar, Nucleus, Phantom,
     Radical, Script, TextPiece,
@@ -248,10 +250,11 @@ fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
             // A `\big` is a fixed size, so it does not stretch.
             write_delimiter(out, *delimiter, Class::Open, false);
         }
-        Nucleus::Node(_) | Nucleus::VCenter(_) | Nucleus::Empty => {
-            // A box the interpreter built has no MathML shape of its own yet.
-            out.push_str("<mrow></mrow>");
-        }
+        Nucleus::Node(node) => write_node(out, node),
+        // A `\vcenter` is the box it centers; MathML has no baseline of its
+        // own to move it against, so the contents are what is written.
+        Nucleus::VCenter(node) => write_node(out, node),
+        Nucleus::Empty => out.push_str("<mrow></mrow>"),
     }
 }
 
@@ -379,4 +382,71 @@ fn push_char(out: &mut String, c: char) {
         '>' => out.push_str("&gt;"),
         _ => out.push(c),
     }
+}
+
+/// A box the caller built, written as the material it holds: a horizontal
+/// list is one row, a vertical list one row per box, and a glyph its
+/// character.
+fn write_node(out: &mut String, node: &Node) {
+    match node {
+        Node::HList(boxed) => {
+            out.push_str("<mrow>");
+            for child in &boxed.list {
+                write_node(out, child);
+            }
+            out.push_str("</mrow>");
+        }
+        Node::VList(boxed) => {
+            out.push_str("<mtable>");
+            for child in &boxed.list {
+                if matches!(child, Node::Glue(_) | Node::Kern(_) | Node::Penalty(_)) {
+                    continue;
+                }
+                out.push_str("<mtr><mtd>");
+                write_node(out, child);
+                out.push_str("</mtd></mtr>");
+            }
+            out.push_str("</mtable>");
+        }
+        Node::Glyph(glyph) => write_plain_char(out, glyph.ch),
+        Node::Ligature(ligature) => write_plain_char(out, ligature.ch),
+        Node::Glue(glue) => write_pt_space(out, glue.width),
+        Node::Kern(width) => write_pt_space(out, *width),
+        Node::Rule(rule) => {
+            let _ = write!(
+                out,
+                "<mspace width=\"{:.4}pt\" height=\"{:.4}pt\" depth=\"{:.4}pt\"/>",
+                f64::from(rule.dims.width) / 65536.0,
+                f64::from(rule.dims.height) / 65536.0,
+                f64::from(rule.dims.depth) / 65536.0
+            );
+        }
+        // Penalties, marks and whatsits say nothing a reader can see.
+        _ => {}
+    }
+}
+
+/// One character of a box, in the element its shape asks for.
+fn write_plain_char(out: &mut String, code: u32) {
+    let Some(c) = char::from_u32(code) else {
+        return;
+    };
+    let tag = if c.is_alphabetic() {
+        "mi"
+    } else if c.is_ascii_digit() {
+        "mn"
+    } else {
+        "mo"
+    };
+    let _ = write!(out, "<{tag}>");
+    push_char(out, c);
+    let _ = write!(out, "</{tag}>");
+}
+
+fn write_pt_space(out: &mut String, width: i32) {
+    let _ = write!(
+        out,
+        "<mspace width=\"{:.4}pt\"/>",
+        f64::from(width) / 65536.0
+    );
 }
