@@ -73,6 +73,14 @@ pub enum Nucleus {
     Over(Vec<Item>),
     /// `\underline`: the body with a rule under it (tex.web:14442).
     Under(Vec<Item>),
+    /// A `\mathaccent` over its body: the accent character and the list it
+    /// covers (tex.web:14498).
+    Accent {
+        /// The accent character, as the family and code `\mathaccent` names.
+        accent: MathChar,
+        /// The body the accent covers.
+        body: Vec<Item>,
+    },
     /// A node the caller has already built, such as an `\hbox`.
     Node(Node),
     /// Nothing: `{}` in a formula.

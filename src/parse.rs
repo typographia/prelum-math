@@ -714,10 +714,17 @@ impl Parser<'_> {
                 };
                 Ok(Some(Item::Atom(Atom::new(Class::Ord, nucleus))))
             }
-            "hat" | "bar" | "vec" | "dot" | "ddot" | "tilde" => Err(Error::Unsupported {
-                what: "accents",
-                at,
-            }),
+            "hat" | "bar" | "vec" | "dot" | "ddot" | "tilde" | "acute" | "grave" | "breve"
+            | "check" | "widehat" | "widetilde" => {
+                let accent = accent_char(name).expect("the match above lists the accents");
+                // A braced group stays a group here: `\hat x` takes the
+                // scripts into the accent's box, `\hat{x}` does not.
+                let body = vec![self.argument("the body of an accent")?];
+                Ok(Some(Item::Atom(Atom::new(
+                    Class::Ord,
+                    Nucleus::Accent { accent, body },
+                ))))
+            }
             "begin" | "end" => Err(Error::Unsupported {
                 what: "environments",
                 at,
@@ -945,6 +952,11 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
             Class::Ord,
             Nucleus::Under(body),
         ))])),
+        // `x^\hat{y}` is one field whose only item is the accented body.
+        Nucleus::Accent { accent, body } => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Accent { accent, body },
+        ))])),
         // `x^\frac{1}{2}` is one field whose only item is the fraction.
         Nucleus::Fraction(fraction) => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Inner,
@@ -961,6 +973,30 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
             at,
         }),
     }
+}
+
+/// The character plain TeX's accent commands put over their body
+/// (plain.tex:939).
+///
+/// The number in `\mathaccent"7013` is a family and a code, the top nibble
+/// being part of the family field: `"7013` is family 0, character 0x13.
+fn accent_char(name: &str) -> Option<MathChar> {
+    let (family, ch) = match name {
+        "acute" => (0, 0x13),
+        "grave" => (0, 0x12),
+        "ddot" => (0, 0x7F),
+        "tilde" => (0, 0x7E),
+        "bar" => (0, 0x16),
+        "breve" => (0, 0x15),
+        "check" => (0, 0x14),
+        "hat" => (0, 0x5E),
+        "vec" => (1, 0x7E),
+        "dot" => (0, 0x5F),
+        "widetilde" => (3, 0x65),
+        "widehat" => (3, 0x62),
+        _ => return None,
+    };
+    Some(MathChar::new(family, ch))
 }
 
 /// The null delimiter: `.` after `\left` or `\right` (tex.web:22040).

@@ -16,7 +16,7 @@ use prelum_box::{
 use prelum_font_tfm::Tag;
 
 use crate::atom::{Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Script};
-use crate::delim::var_delimiter;
+use crate::delim::{char_box, var_delimiter};
 use crate::fonts::MathFonts;
 use crate::style::{Size, Style};
 
@@ -137,6 +137,13 @@ fn mlist_to_hlist_measured(
                     // already in the box and `make_scripts` must not touch
                     // them (tex.web:14416).
                     scripts &= !op.limits;
+                } else if matches!(atom.nucleus, Nucleus::Accent { .. }) {
+                    let (nodes, consumed) = make_accent(atom, style, fonts, params);
+                    list.extend(nodes);
+                    delta = 0;
+                    // An accent over a single character takes the scripts
+                    // into its own box (tex.web:14568).
+                    scripts &= !consumed;
                 } else {
                     delta = append_nucleus(&mut list, atom, style, fonts, params);
                 }
@@ -429,6 +436,13 @@ fn append_nucleus(
         }
         Nucleus::Under(body) => {
             list.push(make_under(body, style, fonts, params));
+            0
+        }
+        // Only reached when an accent atom is an operator's nucleus; the
+        // ordinary path takes it before it gets here.
+        Nucleus::Accent { .. } => {
+            let (nodes, _) = make_accent(atom, style, fonts, params);
+            list.extend(nodes);
             0
         }
         Nucleus::Char(ch) => {
@@ -910,6 +924,201 @@ fn make_left_right(
     let right = var_delimiter(pair.right, style, delta, fonts, params);
     let list = vec![Node::HList(left), Node::HList(body), Node::HList(right)];
     Node::HList(HList::packed(list, Target::Natural))
+}
+
+/// `make_math_accent` (tex.web:14498): an accent character centered over its
+/// body, with the body's height kept.
+///
+/// The accent is one character box whose width is thrown away -- it is
+/// centered over the body by a shift, not by packing -- and the body is set
+/// in the cramped style, a `delta` of its height (or the accent font's
+/// x-height, whichever is smaller) below it.  When the body is a single
+/// character and it carries scripts, the scripts are set into the body box
+/// first, so that the accent clears them.
+///
+/// The second part of the result says whether the scripts were taken into
+/// the box, in which case `make_scripts` must not attach them again.
+fn make_accent(
+    atom: &Atom,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> (Vec<Node>, bool) {
+    let Nucleus::Accent { accent, body } = &atom.nucleus else {
+        return (Vec::new(), false);
+    };
+    let (id, tfm) = match fonts.font(style.size(), accent.family) {
+        Some(font) => font,
+        None => {
+            return (
+                vec![Node::HList(mlist_to_hlist(body, style, fonts, params))],
+                false,
+            )
+        }
+    };
+    let Ok(code) = u16::try_from(accent.ch) else {
+        return (
+            vec![Node::HList(mlist_to_hlist(body, style, fonts, params))],
+            false,
+        );
+    };
+    let Some(info) = tfm.char_info(code) else {
+        return (
+            vec![Node::HList(mlist_to_hlist(body, style, fonts, params))],
+            false,
+        );
+    };
+
+    let skew = accent_skew(atom, style, fonts);
+    let mut x = mlist_to_hlist(body, style.cramped(), fonts, params);
+    let width = x.dims.width;
+    let mut height = x.dims.height;
+
+    // A larger accent is used when the font offers one no wider than the
+    // body (tex.web:14534).
+    let Larger { code, info } = larger_accent(tfm, code, info, width);
+    let x_height = tfm.param(4).unwrap_or(0);
+    let mut delta = if height < x_height { height } else { x_height };
+
+    // A single character with scripts is set as one box with them, so that
+    // the accent is placed over the scripts too (tex.web:14568).
+    let mut consumed = false;
+    if atom.has_scripts() {
+        if let Some(ch) = bare_char(body) {
+            let inner = Atom {
+                class: Class::Ord,
+                nucleus: Nucleus::Char(ch),
+                sub: atom.sub.clone(),
+                sup: atom.sup.clone(),
+                limits: Limits::Normal,
+            };
+            x = mlist_to_hlist(&[Item::Atom(inner)], style, fonts, params);
+            delta += x.dims.height - height;
+            height = x.dims.height;
+            consumed = true;
+        }
+    }
+
+    let mut accent_box = char_box(id, code, info);
+    accent_box.shift = skew + (width - accent_box.dims.width) / 2;
+    accent_box.dims.width = 0;
+    let body_width = x.dims.width;
+    let list = vec![Node::HList(accent_box), Node::Kern(-delta), Node::HList(x)];
+    let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
+    v.dims.width = body_width;
+    if v.dims.height < height {
+        v.list.insert(0, Node::Kern(height - v.dims.height));
+        v.dims.height = height;
+    }
+    (vec![Node::VList(v)], consumed)
+}
+
+/// The accent and its metrics after the list-tag walk.
+struct Larger {
+    /// The character code that was settled on.
+    code: u16,
+    /// Its metrics.
+    info: prelum_font_tfm::CharInfo,
+}
+
+/// @<Switch to a larger accent if available and appropriate@>
+/// (tex.web:14534): a list tag names a wider accent; it is used when it is
+/// not wider than the body.
+fn larger_accent(
+    tfm: &prelum_font_tfm::Tfm,
+    mut code: u16,
+    mut info: prelum_font_tfm::CharInfo,
+    width: Scaled,
+) -> Larger {
+    // A font that points at itself would walk for ever; a character code is
+    // a byte, so the walk cannot be longer than 256 steps.
+    for _ in 0..=u8::MAX {
+        if info.tag != Tag::List {
+            break;
+        }
+        let next = u16::from(info.remainder);
+        let Some(next_info) = tfm.char_info(next) else {
+            break;
+        };
+        if next_info.width > width {
+            break;
+        }
+        code = next;
+        info = next_info;
+    }
+    Larger { code, info }
+}
+
+/// @<Compute the amount of skew@> (tex.web:14544): the kern the body's font
+/// gives between the body character and the font's skew character.
+///
+/// The skew is zero unless the body is a single character whose font has a
+/// ligature program and a skew character of its own.
+fn accent_skew(atom: &Atom, style: Style, fonts: &impl MathFonts) -> Scaled {
+    let Nucleus::Accent { body, .. } = &atom.nucleus else {
+        return 0;
+    };
+    let Some(ch) = bare_char(body) else {
+        return 0;
+    };
+    let skew = fonts.skew_char(style.size(), ch.family);
+    let Ok(skew) = u8::try_from(skew) else {
+        return 0;
+    };
+    let Some((_, tfm)) = fonts.font(style.size(), ch.family) else {
+        return 0;
+    };
+    let Ok(code) = u16::try_from(ch.ch) else {
+        return 0;
+    };
+    let Some(info) = tfm.char_info(code) else {
+        return 0;
+    };
+    if info.tag != Tag::Ligature {
+        return 0;
+    }
+    let Some(mut a) = tfm.lig_kern_start(code) else {
+        return 0;
+    };
+    let mut instruction = match tfm.lig_kern().get(a) {
+        Some(instruction) => *instruction,
+        None => return 0,
+    };
+    if instruction.0[0] > 128 {
+        a = usize::from(instruction.0[2]) * 256 + usize::from(instruction.0[3]);
+        instruction = match tfm.lig_kern().get(a) {
+            Some(instruction) => *instruction,
+            None => return 0,
+        };
+    }
+    for _ in 0..=tfm.lig_kern().len() {
+        if instruction.next() == skew {
+            if instruction.is_kern() && instruction.0[0] <= 128 {
+                return tfm.kern(usize::from(instruction.remainder())).unwrap_or(0);
+            }
+            return 0;
+        }
+        if instruction.0[0] >= 128 {
+            return 0;
+        }
+        a += usize::from(instruction.0[0]) + 1;
+        instruction = match tfm.lig_kern().get(a) {
+            Some(instruction) => *instruction,
+            None => return 0,
+        };
+    }
+    0
+}
+
+/// The single bare character a body is, if it is one.
+fn bare_char(body: &[Item]) -> Option<MathChar> {
+    match body {
+        [Item::Atom(atom)] if atom.sub.is_none() && atom.sup.is_none() => match atom.nucleus {
+            Nucleus::Char(ch) => Some(ch),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// `make_over` (tex.web:14434): a rule across the top of the body.

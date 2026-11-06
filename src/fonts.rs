@@ -18,12 +18,22 @@ pub trait MathFonts {
     /// The identifier and metrics of `family` in `size`, if the slot is
     /// filled.
     fn font(&self, size: Size, family: u8) -> Option<(u16, &Tfm)>;
+
+    /// The character whose kerns place an accent, or -1 when the font has
+    /// none (tex.web:11210).
+    ///
+    /// It is not part of the metrics: TeX takes it from `\skewchar` when the
+    /// font is loaded, so a caller that never set one gets no skew.
+    fn skew_char(&self, _size: Size, _family: u8) -> i32 {
+        -1
+    }
 }
 
 /// A plain three-by-sixteen table, for callers that have no font store.
 #[derive(Clone, Debug)]
 pub struct Families<'a> {
     slots: [[Option<(u16, &'a Tfm)>; 16]; 3],
+    skew: [[i32; 16]; 3],
 }
 
 impl<'a> Families<'a> {
@@ -32,6 +42,7 @@ impl<'a> Families<'a> {
     pub const fn new() -> Families<'a> {
         Families {
             slots: [[None; 16]; 3],
+            skew: [[-1; 16]; 3],
         }
     }
 
@@ -42,6 +53,13 @@ impl<'a> Families<'a> {
     pub fn set(&mut self, size: Size, family: u8, id: u16, tfm: &'a Tfm) {
         if let Some(slot) = self.slots[size.index()].get_mut(usize::from(family)) {
             *slot = Some((id, tfm));
+        }
+    }
+
+    /// Give `family` of `size` the skew character `ch` (tex.web:23328).
+    pub fn set_skew(&mut self, size: Size, family: u8, ch: i32) {
+        if let Some(slot) = self.skew[size.index()].get_mut(usize::from(family)) {
+            *slot = ch;
         }
     }
 }
@@ -59,10 +77,21 @@ impl MathFonts for Families<'_> {
             .copied()
             .flatten()
     }
+
+    fn skew_char(&self, size: Size, family: u8) -> i32 {
+        self.skew[size.index()]
+            .get(usize::from(family))
+            .copied()
+            .unwrap_or(-1)
+    }
 }
 
 impl<T: MathFonts + ?Sized> MathFonts for &T {
     fn font(&self, size: Size, family: u8) -> Option<(u16, &Tfm)> {
         (**self).font(size, family)
+    }
+
+    fn skew_char(&self, size: Size, family: u8) -> i32 {
+        (**self).skew_char(size, family)
     }
 }

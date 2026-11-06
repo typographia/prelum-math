@@ -145,7 +145,7 @@ fn null_delimiter(params: &Parameters) -> HList {
 
 /// `char_box` (tex.web:13980): one character, with its italic correction in
 /// the width.
-fn char_box(id: u16, code: u16, info: CharInfo) -> HList {
+pub(crate) fn char_box(id: u16, code: u16, info: CharInfo) -> HList {
     let dims = Dimensions::new(info.width, info.height, info.depth);
     let mut boxed = HList::packed(
         vec![Node::Glyph(Glyph::new(id, u32::from(code), dims))],
