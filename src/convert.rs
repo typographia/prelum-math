@@ -19,7 +19,7 @@ use crate::atom::{
     Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Phantom, Radical,
     Script, TextPiece,
 };
-use crate::delim::{char_box, var_delimiter};
+use crate::delim::{char_box, var_delimiter, Delimiter};
 use crate::fonts::MathFonts;
 use crate::style::{Size, Style};
 
@@ -112,9 +112,17 @@ fn mlist_to_hlist_measured(
     let mut list = Vec::new();
     let mut previous: Option<Class> = None;
     let mut next_atom = 0;
+    // A style node changes `style` for the atoms after it, but the delta of
+    // a `\left`/`\right` pair is computed from the style the list started
+    // in (tex.web:15017).
+    let list_style = style;
     let mut style = style;
     let mut max_h = 0;
     let mut max_d = 0;
+    // A `\middle` is not a noad, so it does not contribute to max_h/max_d;
+    // its position in the list is recorded and the delimiter is put there
+    // once the size is known.
+    let mut middles: Vec<(usize, Delimiter)> = Vec::new();
 
     for item in items {
         match item {
@@ -163,7 +171,19 @@ fn mlist_to_hlist_measured(
             Item::MuGlue(glue) => list.push(Node::Glue(math_glue(*glue, cur_mu(style, fonts)))),
             Item::MuKern(kern) => list.push(Node::Kern(mu_mult(*kern, cur_mu(style, fonts)))),
             Item::Kern(kern) => list.push(Node::Kern(*kern)),
+            Item::Middle(delimiter) => middles.push((list.len(), *delimiter)),
             Item::Penalty(value) => list.push(Node::Penalty(*value)),
+        }
+    }
+
+    if !middles.is_empty() {
+        // The `\middle` delimiter is sized by the same `make_left_right`
+        // delta as the pair around it.  Positions are collected in order, so
+        // inserting from the back keeps the earlier ones where they were.
+        let delta = delimiter_delta(max_h, max_d, list_style, fonts, params);
+        for (at, delimiter) in middles.into_iter().rev() {
+            let boxed = var_delimiter(delimiter, style, delta, fonts, params);
+            list.insert(at, Node::HList(boxed));
         }
     }
 
@@ -952,7 +972,27 @@ fn make_left_right(
     params: &Parameters,
 ) -> Node {
     let (body, max_h, max_d) = mlist_to_hlist_measured(&pair.body, style, fonts, params);
+    let delta = delimiter_delta(max_h, max_d, style, fonts, params);
 
+    let left = var_delimiter(pair.left, style, delta, fonts, params);
+    let right = var_delimiter(pair.right, style, delta, fonts, params);
+    let list = vec![Node::HList(left), Node::HList(body), Node::HList(right)];
+    Node::HList(HList::packed(list, Target::Natural))
+}
+
+/// The distance `make_left_right` asks of `var_delimiter` (tex.web:15017).
+///
+/// A `\middle` in the same list needs the same number, so the two callers
+/// share it.  The delimiter must cover `\delimiterfactor` thousandths of the
+/// greater distance to an edge, or the whole distance less
+/// `\delimitershortfall`, whichever asks for more.
+fn delimiter_delta(
+    max_h: Scaled,
+    max_d: Scaled,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Scaled {
     let axis = symbol_param(fonts, style.size(), AXIS_HEIGHT);
     let below = max_d + axis;
     let above = max_h - axis;
@@ -964,11 +1004,7 @@ fn make_left_right(
     if delta < least {
         delta = least;
     }
-
-    let left = var_delimiter(pair.left, style, delta, fonts, params);
-    let right = var_delimiter(pair.right, style, delta, fonts, params);
-    let list = vec![Node::HList(left), Node::HList(body), Node::HList(right)];
-    Node::HList(HList::packed(list, Target::Natural))
+    delta
 }
 
 /// `make_math_accent` (tex.web:14498): an accent character centered over its

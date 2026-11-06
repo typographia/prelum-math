@@ -272,6 +272,9 @@ pub enum Item {
     MuKern(Scaled),
     /// A kern in scaled points.
     Kern(Scaled),
+    /// A `\middle` delimiter, sized like the `\left`/`\right` pair it stands
+    /// in (e-TeX's `middle_noad`).
+    Middle(Delimiter),
     /// A penalty.
     Penalty(i32),
 }

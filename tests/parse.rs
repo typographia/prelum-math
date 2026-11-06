@@ -255,9 +255,9 @@ fn rule_success_an_unsupported_construct_is_an_error() {
         })
     ));
     assert!(matches!(
-        Formula::parse(r"\left( x \middle| y \right)"),
+        Formula::parse(r"\begin{matrix}"),
         Err(Error::Unsupported {
-            what: "a middle delimiter",
+            what: "environments",
             ..
         })
     ));

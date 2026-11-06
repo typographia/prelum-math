@@ -782,10 +782,12 @@ impl Parser<'_> {
             // `\right` is consumed by the list `\left` opened, so one here
             // has nothing to close.
             "right" => Err(Error::UnmatchedRight { at }),
-            "middle" => Err(Error::Unsupported {
-                what: "a middle delimiter",
-                at,
-            }),
+            "middle" => {
+                // e-TeX's `middle_noad`; the list loop sizes it with the
+                // same delta as the pair it stands in.
+                let delimiter = self.delimiter("a delimiter after \\middle")?;
+                Ok(Some(Item::Middle(delimiter)))
+            }
             "phantom" | "hphantom" | "vphantom" | "smash" => self.phantom(name).map(Some),
             // `\mathstrut` is `\vphantom(` (plain.tex:1034).
             "mathstrut" => Ok(Some(Item::Atom(Atom::new(
