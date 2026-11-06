@@ -16,8 +16,8 @@ use prelum_box::{
 use prelum_font_tfm::{set_word, Piece, Tag, Tfm};
 
 use crate::atom::{
-    Atom, Bar, BoxKind, Class, Fraction, Item, LeftRight, Limits, MathBox, MathChar, Nucleus,
-    Phantom, Radical, Script, TextPiece,
+    Atom, Bar, BoxKind, CancelKind, Class, Fraction, Item, LeftRight, Limits, MathBox, MathChar,
+    Nucleus, Phantom, Radical, Script, TextPiece,
 };
 use crate::delim::{char_box, var_delimiter, Delimiter};
 use crate::fonts::MathFonts;
@@ -526,6 +526,14 @@ fn append_nucleus(
         Nucleus::Accent { .. } => {
             let (nodes, _) = make_accent(atom, style, fonts, params);
             list.extend(nodes);
+            0
+        }
+        Nucleus::Boxed(body) => {
+            list.push(make_fbox(body, style, fonts, params));
+            0
+        }
+        Nucleus::Cancel { body, kind } => {
+            list.push(make_cancel(body, *kind, style, fonts, params));
             0
         }
         Nucleus::Stack(lines) => {
@@ -1326,6 +1334,127 @@ fn make_big_delimiter(
     body.dims.height = height;
     let list = vec![Node::HList(boxed), Node::HList(body)];
     Node::HList(HList::packed(list, Target::Natural))
+}
+
+/// `\boxed` and `\fbox`: the body in a frame.
+///
+/// KaTeX's enclose uses 3pt of padding and a 0.4pt rule; the frame is four
+/// rules around the body, with the vertical ones reaching through the
+/// padding so the corners meet.
+fn make_fbox(body: &[Item], style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
+    let em = symbol_param(fonts, style.size(), 6);
+    let rule = (em * 4 / 100).max(1);
+    let pad = em * 3 / 10;
+    let inner = mlist_to_hlist(body, style, fonts, params);
+    let width = inner.dims.width;
+    let height = inner.dims.height;
+    let depth = inner.dims.depth;
+    let total = width + 2 * pad + 2 * rule;
+    let row = HList::packed(
+        vec![
+            Node::Rule(Rule::new(rule, height + pad, depth + pad)),
+            Node::Kern(pad),
+            Node::HList(inner),
+            Node::Kern(pad),
+            Node::Rule(Rule::new(rule, height + pad, depth + pad)),
+        ],
+        Target::Natural,
+    );
+    let list = vec![
+        Node::Rule(Rule::new(total, rule, 0)),
+        Node::HList(row),
+        Node::Rule(Rule::new(total, rule, 0)),
+    ];
+    let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
+    // The frame's own height and depth, not vpack's running totals.
+    v.dims = Dimensions::new(total, height + pad + rule, depth + pad + rule);
+    Node::VList(v)
+}
+
+/// `\cancel`, `\bcancel`, `\xcancel` and `\sout`: a line across the body.
+///
+/// KaTeX draws a path; this crate has only rules, so the diagonal is a
+/// staircase of twelve thin rules, each shifted into place.  The result is
+/// the same size as the body, so cancelling a symbol does not move the line
+/// it sits on.
+fn make_cancel(
+    body: &[Item],
+    kind: CancelKind,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Node {
+    let inner = mlist_to_hlist(body, style, fonts, params);
+    let width = inner.dims.width.max(1);
+    let height = inner.dims.height;
+    let depth = inner.dims.depth;
+    let em = symbol_param(fonts, style.size(), 6);
+    let thick = (em / 20).max(1);
+    let single = matches!(
+        body,
+        [Item::Atom(atom)]
+            if atom.sub.is_none() && atom.sup.is_none() && matches!(atom.nucleus, Nucleus::Char(_))
+    );
+    let pad = if single { em * 2 / 10 } else { 0 };
+    let top = -(height + pad);
+    let bottom = depth + pad;
+
+    let mut list = Vec::new();
+    let mut draw = |rising: bool| {
+        list.extend(staircase(width, top, bottom, thick, rising));
+        list.push(Node::Kern(-width));
+    };
+    match kind {
+        CancelKind::Slash => draw(false),
+        CancelKind::Backslash => draw(true),
+        CancelKind::Cross => {
+            draw(false);
+            draw(true);
+        }
+        CancelKind::Strike => {
+            let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
+            let mut seg = HList::packed(
+                vec![Node::Rule(Rule::new(width, thick / 2, thick / 2))],
+                Target::Natural,
+            );
+            seg.shift = -(x_height / 2);
+            list.push(Node::HList(seg));
+        }
+    }
+    list.push(Node::HList(inner));
+    let mut boxed = HList::packed(list, Target::To(width));
+    boxed.dims = Dimensions::new(width, height, depth);
+    Node::HList(boxed)
+}
+
+/// A diagonal as twelve thin rules, from `top` to `bottom` (y grows down).
+fn staircase(width: Scaled, top: Scaled, bottom: Scaled, thick: Scaled, rising: bool) -> Vec<Node> {
+    const STEPS: i32 = 12;
+    let step = ((width + STEPS - 1) / STEPS).max(1);
+    let drop = ((bottom - top) / STEPS).max(1);
+    let mut list = Vec::new();
+    for i in 0..STEPS {
+        if i > 0 {
+            list.push(Node::Kern(step));
+        }
+        let y = if rising {
+            top + drop / 2 + drop * i
+        } else {
+            bottom - drop / 2 - drop * i
+        };
+        let w = if i == STEPS - 1 {
+            width - step * (STEPS - 1)
+        } else {
+            step
+        };
+        let mut seg = HList::packed(
+            vec![Node::Rule(Rule::new(w.max(1), thick / 2, thick / 2))],
+            Target::Natural,
+        );
+        seg.shift = y;
+        list.push(Node::HList(seg));
+    }
+    list
 }
 
 /// `\substack`: the lines set at script size, centered, one above another.

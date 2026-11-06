@@ -81,6 +81,16 @@ pub enum Nucleus {
         /// The body the accent covers.
         body: Vec<Item>,
     },
+    /// `\boxed{x}` and `\fbox{x}`: the body inside a frame, with the
+    /// padding and border width KaTeX's enclose uses (3pt and 0.4pt).
+    Boxed(Vec<Item>),
+    /// `\cancel{x}` and its relatives: a line struck across the body.
+    Cancel {
+        /// What the command wraps.
+        body: Vec<Item>,
+        /// Which way the line runs.
+        kind: CancelKind,
+    },
     /// `\substack{a\\b}`: several lines set one above another, each at
     /// script size and centered (amsmath's `subarray`, which is what KaTeX
     /// and ratex expand `\substack` to).
@@ -171,6 +181,19 @@ pub enum BoxKind {
     Vertical,
     /// `\vcenter`: a vertical list centered on the math axis (tex.web:14455).
     Centered,
+}
+
+/// The line `\cancel` and its relatives draw across their body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CancelKind {
+    /// `\cancel`: bottom left to top right.
+    Slash,
+    /// `\bcancel`: top left to bottom right.
+    Backslash,
+    /// `\xcancel`: both.
+    Cross,
+    /// `\sout`: a horizontal line at half the x-height.
+    Strike,
 }
 
 /// A box whose dimensions come from its body (plain.tex:1024).

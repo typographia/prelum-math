@@ -31,8 +31,8 @@ use core::fmt;
 use prelum_box::{Glue, HList, Scaled};
 
 use crate::atom::{
-    Atom, Bar, BoxKind, Class, Fraction, Item, LeftRight, Limits, MathBox, MathChar, Nucleus,
-    Phantom, Radical, Script, TextPiece,
+    Atom, Bar, BoxKind, CancelKind, Class, Fraction, Item, LeftRight, Limits, MathBox, MathChar,
+    Nucleus, Phantom, Radical, Script, TextPiece,
 };
 use crate::convert::{mlist_to_hlist, Parameters};
 use crate::delim::Delimiter;
@@ -859,6 +859,26 @@ impl Parser<'_> {
                 }
                 Ok(Some(Item::Atom(atom)))
             }
+            "boxed" | "fbox" => {
+                let body = self.fraction_field("the body of a box")?;
+                Ok(Some(Item::Atom(Atom::new(
+                    Class::Ord,
+                    Nucleus::Boxed(body),
+                ))))
+            }
+            "cancel" | "bcancel" | "xcancel" | "sout" => {
+                let body = self.fraction_field("the body of a strike")?;
+                let kind = match name {
+                    "bcancel" => CancelKind::Backslash,
+                    "xcancel" => CancelKind::Cross,
+                    "sout" => CancelKind::Strike,
+                    _ => CancelKind::Slash,
+                };
+                Ok(Some(Item::Atom(Atom::new(
+                    Class::Ord,
+                    Nucleus::Cancel { body, kind },
+                ))))
+            }
             "substack" => self.substack().map(Some),
             "binom" => self.binomial().map(Some),
             "genfrac" => self.genfrac().map(Some),
@@ -1558,6 +1578,14 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
         Nucleus::LeftRight(pair) => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Inner,
             Nucleus::LeftRight(pair),
+        ))])),
+        Nucleus::Boxed(body) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Boxed(body),
+        ))])),
+        Nucleus::Cancel { body, kind } => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Cancel { body, kind },
         ))])),
         Nucleus::Stack(lines) => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Ord,

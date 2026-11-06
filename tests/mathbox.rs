@@ -48,6 +48,7 @@ fn font_with_axis(axis: u32) -> Tfm {
     let italic_at = height_at + nh * 4 + nd * 4;
     put32(&mut b, italic_at + 4, 0x0002_0000); // 0.125em
     let param_at = italic_at + ni * 4 + ne * 4;
+    put32(&mut b, param_at + 6 * 4, 0x0010_0000); // quad: one em
     put32(&mut b, param_at + 21 * 4, axis);
     Tfm::parse(&b).expect("the font is valid")
 }
@@ -248,4 +249,86 @@ fn a_substack_is_one_vertical_list() {
     assert_eq!(v.list.len(), 3);
     assert!(matches!(v.list.first(), Some(Node::HList(_))));
     assert!(matches!(v.list.get(1), Some(Node::Kern(_))));
+}
+
+#[test]
+fn rule_success_a_boxed_body_gets_a_frame() {
+    let nodes = set(r"\boxed{a}");
+    let Node::VList(v) = first(&nodes) else {
+        panic!("a frame is a vertical list");
+    };
+    // The top rule, the row, the bottom rule.
+    assert_eq!(v.list.len(), 3);
+    assert!(matches!(v.list.first(), Some(Node::Rule(_))));
+    assert!(matches!(v.list.last(), Some(Node::Rule(_))));
+    // The body is 0.5em wide, half an em high; the frame adds 3pt of padding
+    // and a 0.4pt rule on each side.
+    assert_eq!(v.dims.height, 491_520 + 196_608 + 26_214);
+    assert_eq!(v.dims.depth, 196_608 + 26_214);
+    assert_eq!(v.dims.width, 409_600 + 2 * 196_608 + 2 * 26_214);
+}
+
+#[test]
+fn rule_success_a_cancelled_body_keeps_its_size() {
+    let nodes = set(r"\cancel{a}");
+    let Node::HList(boxed) = first(&nodes) else {
+        panic!("a cancel is a horizontal list");
+    };
+    assert_eq!(boxed.dims.width, 409_600);
+    assert_eq!(boxed.dims.height, 491_520);
+    assert_eq!(boxed.dims.depth, 0);
+    let rules = count_rules(&boxed.list);
+    assert_eq!(rules, 12, "the diagonal is a staircase of twelve rules");
+}
+
+#[test]
+fn rule_success_an_xcancel_draws_two_diagonals() {
+    let nodes = set(r"\xcancel{a}");
+    let Node::HList(boxed) = first(&nodes) else {
+        panic!("a cancel is a horizontal list");
+    };
+    assert_eq!(count_rules(&boxed.list), 24);
+}
+
+#[test]
+fn rule_success_a_sout_draws_one_line() {
+    let nodes = set(r"\sout{a}");
+    let Node::HList(boxed) = first(&nodes) else {
+        panic!("a strike is a horizontal list");
+    };
+    assert_eq!(count_rules(&boxed.list), 1);
+}
+
+/// The rules anywhere in a box tree.
+fn count_rules(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|node| match node {
+            Node::Rule(_) => 1,
+            Node::HList(boxed) => count_rules(&boxed.list),
+            Node::VList(boxed) => count_rules(&boxed.list),
+            _ => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn rule_failure_an_xcancel_draws_two_diagonals_1() {
+    // `\cancel` is not a cross: one staircase.
+    let nodes = set(r"\cancel{a}");
+    let Node::HList(boxed) = first(&nodes) else {
+        panic!("a horizontal list");
+    };
+    assert_eq!(count_rules(&boxed.list), 12);
+}
+
+#[test]
+fn rule_failure_a_sout_draws_one_line_1() {
+    // `\cancel` is not a strike: the line is diagonal, so it takes the
+    // staircase rather than one rule.
+    let nodes = set(r"\cancel{a}");
+    let Node::HList(boxed) = first(&nodes) else {
+        panic!("a horizontal list");
+    };
+    assert_eq!(count_rules(&boxed.list), 12);
 }
