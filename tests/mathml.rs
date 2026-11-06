@@ -59,9 +59,9 @@ fn a_command_is_written_as_its_character() {
 #[test]
 fn a_delimiter_pair_and_text_keep_their_shape() {
     let out = mathml(r"\left(x\right)");
-    assert!(out.contains("<mo>(</mo>"));
-    assert!(out.contains("<mo>)</mo>"));
-    assert!(mathml(r"\text{ab}").contains("<mtext>ab</mtext>"));
+    assert!(out.contains("<mo stretchy=\"true\">(</mo>"));
+    assert!(out.contains("<mo stretchy=\"true\">)</mo>"));
+    assert!(mathml(r"\text{ab}").contains("<mtext mathvariant=\"normal\">ab</mtext>"));
 }
 
 #[test]
@@ -89,4 +89,30 @@ fn rule_success_a_math_glue_becomes_an_mspace() {
     assert!(mathml(r"a\quad b").contains("<mspace width=\"1.0000em\"/>"));
     // `\kern` is an absolute dimension.
     assert!(mathml(r"a\kern 2pt b").contains("<mspace width=\"2.0000pt\"/>"));
+}
+
+#[test]
+fn rule_success_a_text_variant_becomes_a_mathvariant() {
+    assert!(mathml(r"\text{a}").contains("<mtext mathvariant=\"normal\">"));
+    assert!(mathml(r"\textbf{a}").contains("<mtext mathvariant=\"bold\">"));
+    assert!(mathml(r"\textit{a}").contains("<mtext mathvariant=\"italic\">"));
+    assert!(mathml(r"\texttt{a}").contains("<mtext mathvariant=\"monospace\">"));
+}
+
+#[test]
+fn rule_success_a_display_delimiter_is_stretchy() {
+    // A `\left...\right` delimiter stretches to its body; a `\big` is fixed.
+    assert!(mathml(r"\left(x\right)").contains("<mo stretchy=\"true\">"));
+    assert!(!mathml(r"\big(").contains("stretchy=\"true\""));
+}
+
+#[test]
+fn rule_success_a_substack_is_a_centered_table() {
+    assert!(mathml(r"\substack{a\\b}").contains("<mtable columnalign=\"center\">"));
+}
+
+#[test]
+fn rule_failure_a_display_delimiter_is_stretchy_1() {
+    // `\big` names a size, so the delimiter does not stretch.
+    assert!(!mathml(r"\big(").contains("stretchy=\"true\""));
 }

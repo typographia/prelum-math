@@ -77,7 +77,7 @@ fn write_item(out: &mut String, item: &Item, style: &mut Style) {
             );
         }
         Item::NonScript => {}
-        Item::Middle(delimiter) => write_delimiter(out, *delimiter, Class::Open),
+        Item::Middle(delimiter) => write_delimiter(out, *delimiter, Class::Open, true),
         Item::Penalty(_) => {}
     }
 }
@@ -136,10 +136,10 @@ fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
         Nucleus::Radical(radical) => write_radical(out, radical, style),
         Nucleus::LeftRight(pair) => {
             out.push_str("<mrow>");
-            write_delimiter(out, pair.left, Class::Open);
+            write_delimiter(out, pair.left, Class::Open, true);
             let mut inner = style;
             write_row(out, &pair.body, &mut inner);
-            write_delimiter(out, pair.right, Class::Close);
+            write_delimiter(out, pair.right, Class::Close, true);
             out.push_str("</mrow>");
         }
         Nucleus::Over(body) => {
@@ -180,7 +180,7 @@ fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
             out.push_str("</menclose>");
         }
         Nucleus::Stack(lines) => {
-            out.push_str("<mtable>");
+            out.push_str("<mtable columnalign=\"center\">");
             for line in lines {
                 out.push_str("<mtr><mtd>");
                 let mut inner = style;
@@ -189,8 +189,8 @@ fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
             }
             out.push_str("</mtable>");
         }
-        Nucleus::Text { pieces, .. } => {
-            out.push_str("<mtext>");
+        Nucleus::Text { pieces, family } => {
+            let _ = write!(out, "<mtext mathvariant=\"{}\">", variant(*family));
             for piece in pieces {
                 match piece {
                     TextPiece::Char(ch) => push_char(out, char::from(*ch)),
@@ -206,7 +206,8 @@ fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
         }
         Nucleus::Phantom(phantom) => write_phantom(out, phantom, style),
         Nucleus::BigDelimiter { delimiter, .. } => {
-            write_delimiter(out, *delimiter, Class::Open);
+            // A `\big` is a fixed size, so it does not stretch.
+            write_delimiter(out, *delimiter, Class::Open, false);
         }
         Nucleus::Node(_) | Nucleus::Empty => out.push_str("<mrow></mrow>"),
     }
@@ -216,7 +217,7 @@ fn write_fraction(out: &mut String, fraction: &Fraction, style: Style) {
     let delimited = !is_null(fraction.left) || !is_null(fraction.right);
     if delimited {
         out.push_str("<mrow>");
-        write_delimiter(out, fraction.left, Class::Open);
+        write_delimiter(out, fraction.left, Class::Open, true);
     }
     let _ = write!(
         out,
@@ -233,7 +234,7 @@ fn write_fraction(out: &mut String, fraction: &Fraction, style: Style) {
     write_row(out, &fraction.denominator, &mut denominator);
     out.push_str("</mfrac>");
     if delimited {
-        write_delimiter(out, fraction.right, Class::Close);
+        write_delimiter(out, fraction.right, Class::Close, true);
         out.push_str("</mrow>");
     }
 }
@@ -264,11 +265,22 @@ fn write_phantom(out: &mut String, phantom: &Phantom, style: Style) {
     out.push_str("</mphantom>");
 }
 
-fn write_delimiter(out: &mut String, delimiter: Delimiter, class: Class) {
+fn write_delimiter(out: &mut String, delimiter: Delimiter, class: Class, stretchy: bool) {
     if is_null(delimiter) {
         return;
     }
-    write_char(out, delimiter.small, class);
+    write_char_with(out, delimiter.small, class, stretchy);
+}
+
+/// The `mathvariant` a text family names.
+fn variant(family: u8) -> &'static str {
+    match family {
+        1 => "italic",
+        5 => "sans-serif",
+        6 => "bold",
+        7 => "monospace",
+        _ => "normal",
+    }
 }
 
 /// A null delimiter draws nothing, so it has no MathML element.
@@ -278,6 +290,10 @@ fn is_null(delimiter: Delimiter) -> bool {
 }
 
 fn write_char(out: &mut String, ch: MathChar, class: Class) {
+    write_char_with(out, ch, class, false);
+}
+
+fn write_char_with(out: &mut String, ch: MathChar, class: Class, stretchy: bool) {
     let c = char_of(ch);
     let tag = if class == Class::Ord && c.is_alphabetic() {
         "mi"
@@ -286,7 +302,11 @@ fn write_char(out: &mut String, ch: MathChar, class: Class) {
     } else {
         "mo"
     };
-    let _ = write!(out, "<{tag}>");
+    if stretchy {
+        let _ = write!(out, "<{tag} stretchy=\"true\">");
+    } else {
+        let _ = write!(out, "<{tag}>");
+    }
     push_char(out, c);
     let _ = write!(out, "</{tag}>");
 }
