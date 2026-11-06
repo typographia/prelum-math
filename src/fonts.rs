@@ -19,6 +19,16 @@ pub trait MathFonts {
     /// filled.
     fn font(&self, size: Size, family: u8) -> Option<(u16, &Tfm)>;
 
+    /// The font `\text` sets its characters in, at `size`.
+    ///
+    /// TeX has no single text font for a formula -- `\text` uses whatever
+    /// face the document is in -- so the default is family zero, which is
+    /// where plain TeX puts the roman font.  A caller with a separate text
+    /// face overrides this.
+    fn text_font(&self, size: Size) -> Option<(u16, &Tfm)> {
+        self.font(size, 0)
+    }
+
     /// The character whose kerns place an accent, or -1 when the font has
     /// none (tex.web:11210).
     ///
@@ -89,6 +99,10 @@ impl MathFonts for Families<'_> {
 impl<T: MathFonts + ?Sized> MathFonts for &T {
     fn font(&self, size: Size, family: u8) -> Option<(u16, &Tfm)> {
         (**self).font(size, family)
+    }
+
+    fn text_font(&self, size: Size) -> Option<(u16, &Tfm)> {
+        (**self).text_font(size)
     }
 
     fn skew_char(&self, size: Size, family: u8) -> i32 {

@@ -32,6 +32,7 @@ use prelum_box::{Glue, HList, Scaled};
 
 use crate::atom::{
     Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Radical, Script,
+    TextPiece,
 };
 use crate::convert::{mlist_to_hlist, Parameters};
 use crate::delim::Delimiter;
@@ -785,7 +786,8 @@ impl Parser<'_> {
                 what: "a middle delimiter",
                 at,
             }),
-            "text" | "mbox" | "hbox" | "vbox" | "textnormal" | "textrm" | "textbf" | "textit" => {
+            "text" | "mbox" => self.text().map(Some),
+            "hbox" | "vbox" | "textnormal" | "textrm" | "textbf" | "textit" => {
                 Err(Error::Unsupported {
                     what: "text in math",
                     at,
@@ -1129,6 +1131,80 @@ impl Parser<'_> {
         self.family = Some(family);
         Ok(None)
     }
+
+    /// `\text{...}`: the raw characters between the braces, with spaces
+    /// kept and nothing read as math.
+    ///
+    /// The pieces are characters, not a list, because text has no classes
+    /// and no math spacing.  A run of spaces is one space, braces inside are
+    /// grouping, and the usual escaped characters stand for themselves.
+    fn text(&mut self) -> Result<Item, Error> {
+        self.space();
+        let at = self.at;
+        if self.peek() != Some(b'{') {
+            return Err(Error::MissingArgument {
+                what: "the text",
+                at,
+            });
+        }
+        self.at += 1;
+        let mut pieces = Vec::new();
+        let mut depth = 1usize;
+        loop {
+            let Some(byte) = self.peek() else {
+                return Err(Error::Unclosed {
+                    what: "\\text",
+                    at: self.at,
+                });
+            };
+            let at = self.at;
+            self.at += 1;
+            match byte {
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                b'{' => depth += 1,
+                b'%' => self.comment(),
+                b'\\' => {
+                    let Some(symbol) = self.peek() else {
+                        return Err(Error::MissingArgument {
+                            what: "a control symbol in text",
+                            at,
+                        });
+                    };
+                    self.at += 1;
+                    match symbol {
+                        b'{' | b'}' | b'%' | b'$' | b'&' | b'#' | b'_' => {
+                            pieces.push(TextPiece::Char(symbol));
+                        }
+                        b' ' => pieces.push(TextPiece::Space),
+                        _ => {
+                            return Err(Error::Unsupported {
+                                what: "a command in text",
+                                at,
+                            });
+                        }
+                    }
+                }
+                b' ' | b'\t' | b'\r' | b'\n' => {
+                    if !matches!(pieces.last(), Some(TextPiece::Space)) {
+                        pieces.push(TextPiece::Space);
+                    }
+                }
+                _ if byte >= 0x80 => {
+                    return Err(Error::Unsupported {
+                        what: "a non-ASCII character in text",
+                        at,
+                    });
+                }
+                _ => pieces.push(TextPiece::Char(byte)),
+            }
+        }
+        Ok(Item::Atom(Atom::new(Class::Ord, Nucleus::Text(pieces))))
+    }
 }
 
 /// The script field an item makes, or why it cannot be one.
@@ -1180,6 +1256,10 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
         Nucleus::LeftRight(pair) => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Inner,
             Nucleus::LeftRight(pair),
+        ))])),
+        Nucleus::Text(pieces) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Text(pieces),
         ))])),
         Nucleus::Node(_) => Err(Error::Unsupported {
             what: "a node in a script",

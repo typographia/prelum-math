@@ -81,6 +81,9 @@ pub enum Nucleus {
         /// The body the accent covers.
         body: Vec<Item>,
     },
+    /// Text in the formula: `\text{...}`, set in the text font rather than
+    /// in a math family.
+    Text(Vec<TextPiece>),
     /// A node the caller has already built, such as an `\hbox`.
     Node(Node),
     /// Nothing: `{}` in a formula.
@@ -103,6 +106,19 @@ impl Radical {
     pub fn new(body: Vec<Item>) -> Radical {
         Radical { body, index: None }
     }
+}
+
+/// One piece of text in a formula: `\text{...}`.
+///
+/// The pieces are kept as characters rather than as a math list because text
+/// has no classes, no styles and no math spacing; they are set in the text
+/// font when the formula is laid out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TextPiece {
+    /// A character, set in the text font.
+    Char(u8),
+    /// An interword space, which is the font's own space.
+    Space,
 }
 
 /// A `\left...\right` pair: two delimiters around a list of their own.

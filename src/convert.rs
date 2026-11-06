@@ -17,6 +17,7 @@ use prelum_font_tfm::Tag;
 
 use crate::atom::{
     Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Radical, Script,
+    TextPiece,
 };
 use crate::delim::{char_box, var_delimiter};
 use crate::fonts::MathFonts;
@@ -445,6 +446,10 @@ fn append_nucleus(
         Nucleus::Accent { .. } => {
             let (nodes, _) = make_accent(atom, style, fonts, params);
             list.extend(nodes);
+            0
+        }
+        Nucleus::Text(pieces) => {
+            list.push(make_text(pieces, style, fonts));
             0
         }
         Nucleus::Char(ch) => {
@@ -1155,6 +1160,37 @@ fn bare_char(body: &[Item]) -> Option<MathChar> {
         },
         _ => None,
     }
+}
+
+/// `\text{...}`: the pieces set in the text font, one glyph at a time.
+///
+/// There is no math spacing here and no italic correction after a
+/// character: text is a run of glyphs and interword spaces, and a space is
+/// the font's own space, stretch and shrink.  Ligatures and kerns between
+/// adjacent characters need the font's program, which this does not run.
+fn make_text(pieces: &[TextPiece], style: Style, fonts: &impl MathFonts) -> Node {
+    let Some((id, tfm)) = fonts.text_font(style.size()) else {
+        return Node::HList(HList::packed(Vec::new(), Target::Natural));
+    };
+    let mut list = Vec::new();
+    for piece in pieces {
+        match *piece {
+            TextPiece::Space => {
+                // fontdimen 2, 3 and 4 are the interword space.
+                let width = tfm.param(1).unwrap_or(0);
+                let stretch = tfm.param(2).unwrap_or(0);
+                let shrink = tfm.param(3).unwrap_or(0);
+                list.push(Node::Glue(Glue::new(width, stretch, shrink)));
+            }
+            TextPiece::Char(ch) => {
+                if let Some(info) = tfm.char_info(u16::from(ch)) {
+                    let dims = Dimensions::new(info.width, info.height, info.depth);
+                    list.push(Node::Glyph(Glyph::new(id, u32::from(ch), dims)));
+                }
+            }
+        }
+    }
+    Node::HList(HList::packed(list, Target::Natural))
 }
 
 /// `make_over` (tex.web:14434): a rule across the top of the body.
