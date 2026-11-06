@@ -31,8 +31,8 @@ use core::fmt;
 use prelum_box::{Glue, HList, Scaled};
 
 use crate::atom::{
-    Atom, Bar, BoxKind, CancelKind, Class, Fraction, Item, LeftRight, Limits, MathBox, MathChar,
-    Nucleus, Phantom, Radical, Script, TextPiece,
+    ArrayKind, Atom, Bar, BoxKind, CancelKind, Class, Fraction, Item, LeftRight, Limits, MathArray,
+    MathBox, MathChar, Nucleus, Phantom, Radical, Script, TextPiece,
 };
 use crate::convert::{mlist_to_hlist, Parameters};
 use crate::delim::Delimiter;
@@ -150,6 +150,7 @@ impl Formula {
             source: tex.as_bytes(),
             at: 0,
             family: None,
+            env_stop: EnvStop::Cell,
         };
         Ok(Formula {
             items: parser.list(Terminator::End)?,
@@ -195,6 +196,8 @@ struct Parser<'a> {
     /// The family a variable character is set in, when a family switch said.
     /// `None` means the math code's own family.
     family: Option<u8>,
+    /// Why the last list inside an environment stopped.
+    env_stop: EnvStop,
 }
 
 /// What an infix fraction command says: its line and its two delimiters.
@@ -222,6 +225,19 @@ enum Terminator {
     Of,
     /// A `\\` that ends one line of a `\substack`, or its closing brace.
     Row,
+    /// A cell, row or `\end` inside an environment.
+    Env,
+}
+
+/// Why a list inside an environment stopped.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EnvStop {
+    /// `&`: the next cell.
+    Cell,
+    /// `\\`: the next row.
+    Row,
+    /// `\end`: the environment is done.
+    End,
 }
 
 impl Parser<'_> {
@@ -250,6 +266,10 @@ impl Parser<'_> {
                         what: "\\substack",
                         at: self.at,
                     }),
+                    Terminator::Env => Err(Error::Unclosed {
+                        what: "an environment",
+                        at: self.at,
+                    }),
                 };
             };
             if terminator == Terminator::Brace && byte == b'}' {
@@ -268,6 +288,26 @@ impl Parser<'_> {
                 self.at += 1 + "right".len();
                 self.family = family;
                 return Ok(items);
+            }
+            if terminator == Terminator::Env {
+                if byte == b'&' {
+                    self.at += 1;
+                    self.env_stop = EnvStop::Cell;
+                    self.family = family;
+                    return Ok(items);
+                }
+                if self.at_double_backslash() {
+                    self.at += 2;
+                    self.env_stop = EnvStop::Row;
+                    self.family = family;
+                    return Ok(items);
+                }
+                if self.at_command("end") {
+                    self.at += 1 + "end".len();
+                    self.env_stop = EnvStop::End;
+                    self.family = family;
+                    return Ok(items);
+                }
             }
             if terminator == Terminator::Row && self.at_double_backslash() {
                 // `\\` ends one line of a `\substack`.
@@ -288,6 +328,12 @@ impl Parser<'_> {
                     self.scripts(&mut items)?;
                 }
                 b'}' => {
+                    if terminator == Terminator::Env {
+                        return Err(Error::Unclosed {
+                            what: "an environment",
+                            at: self.at,
+                        });
+                    }
                     if terminator == Terminator::Row {
                         self.at += 1;
                         self.family = family;
@@ -303,7 +349,7 @@ impl Parser<'_> {
                 }
                 b'&' => {
                     return Err(Error::Unsupported {
-                        what: "alignment",
+                        what: "an alignment tab outside an environment",
                         at: self.at,
                     });
                 }
@@ -879,6 +925,11 @@ impl Parser<'_> {
                     Nucleus::Cancel { body, kind },
                 ))))
             }
+            "begin" => self.environment().map(Some),
+            "end" => Err(Error::Unsupported {
+                what: "an \\end outside an environment",
+                at,
+            }),
             "substack" => self.substack().map(Some),
             "binom" => self.binomial().map(Some),
             "genfrac" => self.genfrac().map(Some),
@@ -993,10 +1044,6 @@ impl Parser<'_> {
                     Nucleus::Accent { accent, body },
                 ))))
             }
-            "begin" | "end" => Err(Error::Unsupported {
-                what: "environments",
-                at,
-            }),
             // A limit control only means something after an operator, which
             // the list loop has already handled; here it is out of place.
             "limits" | "nolimits" => Err(Error::Unsupported {
@@ -1426,6 +1473,70 @@ impl Parser<'_> {
         )))
     }
 
+    /// `\begin{name}...\end{name}`: a matrix, `cases` or `align`.
+    fn environment(&mut self) -> Result<Item, Error> {
+        self.space();
+        let at = self.at;
+        let name = self.environment_name("\\begin")?;
+        let kind = array_kind(&name).ok_or(Error::Unsupported {
+            what: "an environment",
+            at,
+        })?;
+        let rows = self.array_body(&name)?;
+        Ok(Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Array(Box::new(MathArray { rows, kind })),
+        )))
+    }
+
+    /// The braced name that follows `\begin` or `\end`.
+    fn environment_name(&mut self, what: &'static str) -> Result<String, Error> {
+        self.space();
+        let at = self.at;
+        if self.peek() != Some(b'{') {
+            return Err(Error::MissingArgument { what, at });
+        }
+        self.at += 1;
+        let mut name = Vec::new();
+        loop {
+            let Some(byte) = self.peek() else {
+                return Err(Error::Unclosed { what, at: self.at });
+            };
+            self.at += 1;
+            if byte == b'}' {
+                break;
+            }
+            name.push(byte);
+        }
+        String::from_utf8(name).map_err(|_| Error::Unsupported {
+            what: "an environment name",
+            at,
+        })
+    }
+
+    /// The cells of an environment, row by row, up to its `\end`.
+    fn array_body(&mut self, name: &str) -> Result<Vec<Vec<Vec<Item>>>, Error> {
+        let mut rows = vec![Vec::new()];
+        loop {
+            let cell = self.list(Terminator::Env)?;
+            rows.last_mut().expect("a row").push(cell);
+            match self.env_stop {
+                EnvStop::Cell => continue,
+                EnvStop::Row => rows.push(Vec::new()),
+                EnvStop::End => break,
+            }
+        }
+        let at = self.at;
+        let end = self.environment_name("the name after \\end")?;
+        if end != name {
+            return Err(Error::Unsupported {
+                what: "a mismatched environment end",
+                at,
+            });
+        }
+        Ok(rows)
+    }
+
     /// `\substack{a\\b}`: the lines between the braces, split at `\\`
     /// (amsmath's `subarray`; KaTeX and ratex expand `\substack` to it).
     fn substack(&mut self) -> Result<Item, Error> {
@@ -1587,6 +1698,10 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
             Class::Ord,
             Nucleus::Cancel { body, kind },
         ))])),
+        Nucleus::Array(array) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Array(array),
+        ))])),
         Nucleus::Stack(lines) => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Ord,
             Nucleus::Stack(lines),
@@ -1611,6 +1726,21 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
             at,
         }),
     }
+}
+
+/// The environment a `\begin{name}` names, if the crate knows it.
+fn array_kind(name: &str) -> Option<ArrayKind> {
+    Some(match name {
+        "matrix" => ArrayKind::Matrix,
+        "pmatrix" => ArrayKind::Pmatrix,
+        "bmatrix" => ArrayKind::Bmatrix,
+        "Bmatrix" => ArrayKind::Bmatrix2,
+        "vmatrix" => ArrayKind::Vmatrix,
+        "Vmatrix" => ArrayKind::Vmatrix2,
+        "cases" => ArrayKind::Cases,
+        "align" | "aligned" | "align*" | "aligned*" => ArrayKind::Align,
+        _ => return None,
+    })
 }
 
 /// The character plain TeX's accent commands put over their body

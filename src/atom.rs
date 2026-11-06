@@ -91,6 +91,8 @@ pub enum Nucleus {
         /// Which way the line runs.
         kind: CancelKind,
     },
+    /// An environment: a matrix, `cases` or `align` (amsmath).
+    Array(Box<MathArray>),
     /// `\substack{a\\b}`: several lines set one above another, each at
     /// script size and centered (amsmath's `subarray`, which is what KaTeX
     /// and ratex expand `\substack` to).
@@ -181,6 +183,90 @@ pub enum BoxKind {
     Vertical,
     /// `\vcenter`: a vertical list centered on the math axis (tex.web:14455).
     Centered,
+}
+
+/// A matrix-like environment: rows of cells.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MathArray {
+    /// Row, then cell, then the items of the cell.
+    pub rows: Vec<Vec<Vec<Item>>>,
+    /// Which environment it was, which decides the delimiters and the
+    /// column alignment.
+    pub kind: ArrayKind,
+}
+
+/// The environment a [`MathArray`] came from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArrayKind {
+    /// `matrix`: no delimiters, centered columns.
+    Matrix,
+    /// `pmatrix`: parentheses.
+    Pmatrix,
+    /// `bmatrix`: brackets.
+    Bmatrix,
+    /// `Bmatrix`: braces.
+    Bmatrix2,
+    /// `vmatrix`: vertical bars.
+    Vmatrix,
+    /// `Vmatrix`: double bars.
+    Vmatrix2,
+    /// `cases`: a left brace, left-aligned columns.
+    Cases,
+    /// `align`/`aligned`: right then left, alternating.
+    Align,
+}
+
+impl ArrayKind {
+    /// How a column lines up.
+    #[must_use]
+    pub const fn align(self, column: usize) -> ColumnAlign {
+        match self {
+            // `cases` is two left-aligned columns; `align` alternates right
+            // and left at its `&` points.
+            ArrayKind::Cases => ColumnAlign::Left,
+            ArrayKind::Align => {
+                if column % 2 == 0 {
+                    ColumnAlign::Right
+                } else {
+                    ColumnAlign::Left
+                }
+            }
+            _ => ColumnAlign::Center,
+        }
+    }
+
+    /// The delimiters around the array, if the environment has any.
+    #[must_use]
+    pub const fn delimiters(self) -> (Option<Delimiter>, Option<Delimiter>) {
+        let paren = Delimiter::new(MathChar::new(0, 0x28), MathChar::new(3, 0x00));
+        let close_paren = Delimiter::new(MathChar::new(0, 0x29), MathChar::new(3, 0x01));
+        let bracket = Delimiter::new(MathChar::new(0, 0x5B), MathChar::new(3, 0x02));
+        let close_bracket = Delimiter::new(MathChar::new(0, 0x5D), MathChar::new(3, 0x03));
+        let brace = Delimiter::new(MathChar::new(2, 0x66), MathChar::new(3, 0x08));
+        let close_brace = Delimiter::new(MathChar::new(2, 0x67), MathChar::new(3, 0x09));
+        let bar = Delimiter::new(MathChar::new(2, 0x6A), MathChar::new(3, 0x0C));
+        let double_bar = Delimiter::new(MathChar::new(2, 0x6B), MathChar::new(3, 0x0D));
+        match self {
+            ArrayKind::Matrix | ArrayKind::Align => (None, None),
+            ArrayKind::Pmatrix => (Some(paren), Some(close_paren)),
+            ArrayKind::Bmatrix => (Some(bracket), Some(close_bracket)),
+            ArrayKind::Bmatrix2 => (Some(brace), Some(close_brace)),
+            ArrayKind::Vmatrix => (Some(bar), Some(bar)),
+            ArrayKind::Vmatrix2 => (Some(double_bar), Some(double_bar)),
+            ArrayKind::Cases => (Some(brace), None),
+        }
+    }
+}
+
+/// How one column of an array lines up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColumnAlign {
+    /// Centered: `matrix` and its delimited forms.
+    Center,
+    /// Flush left: the second `align` column and all of `cases`.
+    Left,
+    /// Flush right: the first `align` column.
+    Right,
 }
 
 /// The line `\cancel` and its relatives draw across their body.

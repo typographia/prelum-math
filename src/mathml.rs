@@ -14,8 +14,8 @@
 use core::fmt::Write;
 
 use crate::atom::{
-    Atom, Bar, CancelKind, Class, Fraction, Item, Limits, MathChar, Nucleus, Phantom, Radical,
-    Script, TextPiece,
+    ArrayKind, Atom, Bar, CancelKind, Class, Fraction, Item, Limits, MathChar, Nucleus, Phantom,
+    Radical, Script, TextPiece,
 };
 use crate::delim::Delimiter;
 use crate::parse::UNICODE;
@@ -178,6 +178,45 @@ fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
             let mut inner = style;
             write_row(out, body, &mut inner);
             out.push_str("</menclose>");
+        }
+        Nucleus::Array(array) => {
+            let align = match array.kind {
+                ArrayKind::Cases => "left".to_string(),
+                ArrayKind::Align => {
+                    let columns = array.rows.iter().map(Vec::len).max().unwrap_or(0);
+                    (0..columns)
+                        .map(|i| if i % 2 == 0 { "right" } else { "left" })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }
+                _ => "center".to_string(),
+            };
+            let (left, right) = array.kind.delimiters();
+            let row = left.is_some() || right.is_some();
+            if row {
+                out.push_str("<mrow>");
+            }
+            if let Some(delimiter) = left {
+                write_delimiter(out, delimiter, Class::Open, true);
+            }
+            let _ = write!(out, "<mtable columnalign=\"{align}\">");
+            for row in &array.rows {
+                out.push_str("<mtr>");
+                for cell in row {
+                    out.push_str("<mtd>");
+                    let mut inner = style;
+                    write_row(out, cell, &mut inner);
+                    out.push_str("</mtd>");
+                }
+                out.push_str("</mtr>");
+            }
+            out.push_str("</mtable>");
+            if let Some(delimiter) = right {
+                write_delimiter(out, delimiter, Class::Close, true);
+            }
+            if row {
+                out.push_str("</mrow>");
+            }
         }
         Nucleus::Stack(lines) => {
             out.push_str("<mtable columnalign=\"center\">");

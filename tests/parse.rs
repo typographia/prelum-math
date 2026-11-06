@@ -255,9 +255,9 @@ fn rule_success_an_unsupported_construct_is_an_error() {
         })
     ));
     assert!(matches!(
-        Formula::parse(r"\begin{matrix}"),
+        Formula::parse(r"\begin{foo}"),
         Err(Error::Unsupported {
-            what: "environments",
+            what: "an environment",
             ..
         })
     ));
@@ -414,4 +414,145 @@ fn rule_success_a_line_break_outside_a_substack_is_an_error() {
 fn rule_failure_a_line_break_outside_a_substack_is_an_error_1() {
     // Inside `\substack` the same pair is a row break, not an error.
     assert!(Formula::parse(r"\substack{a\\b}").is_ok());
+}
+
+// ---------------------------------------------------------------- environments
+
+#[test]
+fn rule_success_an_environment_is_a_grid() {
+    let items = Formula::parse(r"\begin{matrix}a&b\\c&d\end{matrix}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    let Nucleus::Array(array) = &atom.nucleus else {
+        panic!("the nucleus is an array");
+    };
+    assert_eq!(array.rows.len(), 2);
+    assert_eq!(array.rows[0].len(), 2);
+    assert_eq!(array.rows[1].len(), 2);
+    assert_eq!(array.kind, prelum_math::ArrayKind::Matrix);
+}
+
+#[test]
+fn rule_success_a_matrix_has_delimiters() {
+    let items = Formula::parse(r"\begin{pmatrix}a\end{pmatrix}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    let Nucleus::Array(array) = &atom.nucleus else {
+        panic!("the nucleus is an array");
+    };
+    let (left, right) = array.kind.delimiters();
+    assert!(left.is_some() && right.is_some());
+
+    // `cases` has a left brace and no right delimiter.
+    let items = Formula::parse(r"\begin{cases}a&b\end{cases}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    let Nucleus::Array(array) = &atom.nucleus else {
+        panic!("the nucleus is an array");
+    };
+    let (left, right) = array.kind.delimiters();
+    assert!(left.is_some());
+    assert!(right.is_none());
+}
+
+#[test]
+fn rule_success_an_align_alternates_its_columns() {
+    let items = Formula::parse(r"\begin{align}a&=b\\c&=d\end{align}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    let Nucleus::Array(array) = &atom.nucleus else {
+        panic!("the nucleus is an array");
+    };
+    assert_eq!(array.kind, prelum_math::ArrayKind::Align);
+    assert_eq!(array.kind.align(0), prelum_math::ColumnAlign::Right);
+    assert_eq!(array.kind.align(1), prelum_math::ColumnAlign::Left);
+}
+
+#[test]
+fn rule_failure_an_align_alternates_its_columns_1() {
+    // A `matrix` is not aligned, so every column is centered rather than
+    // alternating.  The alternation belongs to `align` alone.
+    let items = Formula::parse(r"\begin{matrix}a&b\\c&d\end{matrix}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    let Nucleus::Array(array) = &atom.nucleus else {
+        panic!("the nucleus is an array");
+    };
+    assert_eq!(array.kind.align(0), prelum_math::ColumnAlign::Center);
+    assert_eq!(array.kind.align(1), prelum_math::ColumnAlign::Center);
+}
+
+#[test]
+fn rule_success_a_mismatched_end_is_an_error() {
+    assert!(matches!(
+        Formula::parse(r"\begin{matrix}a\end{pmatrix}"),
+        Err(Error::Unsupported {
+            what: "a mismatched environment end",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn rule_failure_a_mismatched_end_is_an_error_1() {
+    // A matching name closes the environment; only a different one is refused.
+    assert!(Formula::parse(r"\begin{matrix}a\end{matrix}").is_ok());
+}
+
+#[test]
+fn a_stray_end_is_an_error() {
+    assert!(matches!(
+        Formula::parse(r"a\end{matrix}"),
+        Err(Error::Unsupported {
+            what: "an \\end outside an environment",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn rule_success_an_ampersand_outside_an_environment_is_an_error() {
+    assert!(matches!(
+        Formula::parse(r"a&b"),
+        Err(Error::Unsupported {
+            what: "an alignment tab outside an environment",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn rule_failure_an_ampersand_outside_an_environment_is_an_error_1() {
+    // Inside an environment the same byte separates two cells.
+    let items = Formula::parse(r"\begin{matrix}a&b\end{matrix}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    let Nucleus::Array(array) = &atom.nucleus else {
+        panic!("the nucleus is an array");
+    };
+    assert_eq!(array.rows[0].len(), 2);
 }

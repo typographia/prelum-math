@@ -16,8 +16,8 @@ use prelum_box::{
 use prelum_font_tfm::{set_word, Piece, Tag, Tfm};
 
 use crate::atom::{
-    Atom, Bar, BoxKind, CancelKind, Class, Fraction, Item, LeftRight, Limits, MathBox, MathChar,
-    Nucleus, Phantom, Radical, Script, TextPiece,
+    Atom, Bar, BoxKind, CancelKind, Class, ColumnAlign, Fraction, Item, LeftRight, Limits,
+    MathArray, MathBox, MathChar, Nucleus, Phantom, Radical, Script, TextPiece,
 };
 use crate::delim::{char_box, var_delimiter, Delimiter};
 use crate::fonts::MathFonts;
@@ -534,6 +534,10 @@ fn append_nucleus(
         }
         Nucleus::Cancel { body, kind } => {
             list.push(make_cancel(body, *kind, style, fonts, params));
+            0
+        }
+        Nucleus::Array(array) => {
+            list.push(make_array(array, style, fonts, params));
             0
         }
         Nucleus::Stack(lines) => {
@@ -1455,6 +1459,122 @@ fn staircase(width: Scaled, top: Scaled, bottom: Scaled, thick: Scaled, rising: 
         list.push(Node::HList(seg));
     }
     list
+}
+
+/// A matrix-like environment: the cells set, the columns made as wide as
+/// their widest cell, and the rows stacked.
+///
+/// Column spacing is half an em (`\arraycolsep` at ten point) and the
+/// baseline distance is `\baselineskip`, as in an `\halign`.  The
+/// reference point is moved to the axis so a delimiter around the array
+/// centers there.
+fn make_array(
+    array: &MathArray,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Node {
+    let em = symbol_param(fonts, style.size(), 6);
+    let column_sep = em / 2;
+    let baselineskip = em * 12 / 10;
+    let lineskip = em / 10;
+    let axis = symbol_param(fonts, style.size(), AXIS_HEIGHT);
+
+    let cells: Vec<Vec<HList>> = array
+        .rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| mlist_to_hlist(cell, style, fonts, params))
+                .collect()
+        })
+        .collect();
+    let columns = cells.iter().map(Vec::len).max().unwrap_or(0);
+    let mut widths = vec![0; columns];
+    for row in &cells {
+        for (index, cell) in row.iter().enumerate() {
+            widths[index] = widths[index].max(cell.dims.width);
+        }
+    }
+
+    let mut list = Vec::new();
+    let mut previous_depth = 0;
+    for (row_index, row) in cells.into_iter().enumerate() {
+        let mut hlist = Vec::new();
+        for (index, cell) in row.into_iter().enumerate() {
+            if index > 0 {
+                hlist.push(Node::Kern(column_sep));
+            }
+            hlist.push(Node::HList(align_box(
+                cell,
+                widths[index],
+                array.kind.align(index),
+            )));
+        }
+        let boxed = HList::packed(hlist, Target::Natural);
+        if row_index > 0 {
+            let gap = (baselineskip - previous_depth - boxed.dims.height).max(lineskip);
+            list.push(Node::Kern(gap));
+        }
+        previous_depth = boxed.dims.depth;
+        list.push(Node::HList(boxed));
+    }
+
+    let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
+    let height = v.dims.height;
+    let depth = v.dims.depth;
+    v.shift = (height - depth) / 2 - axis;
+
+    let (left, right) = array.kind.delimiters();
+    let mut outer = Vec::new();
+    if let Some(delimiter) = left {
+        outer.push(Node::HList(var_delimiter(
+            delimiter,
+            style,
+            height + depth,
+            fonts,
+            params,
+        )));
+    }
+    outer.push(Node::VList(v));
+    if let Some(delimiter) = right {
+        outer.push(Node::HList(var_delimiter(
+            delimiter,
+            style,
+            height + depth,
+            fonts,
+            params,
+        )));
+    }
+    if outer.len() == 1 {
+        outer.pop().expect("one node")
+    } else {
+        Node::HList(HList::packed(outer, Target::Natural))
+    }
+}
+
+/// A cell boxed to the column width and lined up inside it.
+fn align_box(boxed: HList, width: Scaled, align: ColumnAlign) -> HList {
+    let gap = (width - boxed.dims.width).max(0);
+    let (left, right) = match align {
+        ColumnAlign::Center => (gap / 2, gap - gap / 2),
+        ColumnAlign::Left => (0, gap),
+        ColumnAlign::Right => (gap, 0),
+    };
+    let height = boxed.dims.height;
+    let depth = boxed.dims.depth;
+    let mut list = Vec::new();
+    if left > 0 {
+        list.push(Node::Kern(left));
+    }
+    list.push(Node::HList(boxed));
+    if right > 0 {
+        list.push(Node::Kern(right));
+    }
+    let mut out = HList::packed(list, Target::To(width));
+    out.dims.height = height;
+    out.dims.depth = depth;
+    out
 }
 
 /// `\substack`: the lines set at script size, centered, one above another.

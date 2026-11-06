@@ -116,3 +116,18 @@ fn rule_failure_a_display_delimiter_is_stretchy_1() {
     // `\big` names a size, so the delimiter does not stretch.
     assert!(!mathml(r"\big(").contains("stretchy=\"true\""));
 }
+
+#[test]
+fn an_environment_is_a_table() {
+    assert!(mathml(r"\begin{matrix}a&b\end{matrix}").contains("<mtable columnalign=\"center\">"));
+    assert!(mathml(r"\begin{pmatrix}a\end{pmatrix}").contains("<mo stretchy=\"true\">(</mo>"));
+    assert!(mathml(r"\begin{cases}a&b\end{cases}").contains("columnalign=\"left\""));
+    assert!(mathml(r"\begin{align}a&=b\end{align}").contains("columnalign=\"right left\""));
+
+    // The one-sided pair of `cases` still closes its row element.
+    let cases = mathml(r"\begin{cases}a&b\end{cases}");
+    assert_eq!(
+        cases.matches("<mrow>").count(),
+        cases.matches("</mrow>").count()
+    );
+}

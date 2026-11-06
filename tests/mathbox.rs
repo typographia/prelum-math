@@ -332,3 +332,12 @@ fn rule_failure_a_sout_draws_one_line_1() {
     };
     assert_eq!(count_rules(&boxed.list), 12);
 }
+
+#[test]
+fn an_environment_is_a_vertical_list() {
+    let nodes = set(r"\begin{matrix}a&b\\c&d\end{matrix}");
+    let Node::VList(v) = first(&nodes) else {
+        panic!("a matrix is a vertical list");
+    };
+    assert_eq!(v.list.len(), 3, "two rows and the kern between them");
+}
