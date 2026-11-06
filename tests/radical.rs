@@ -233,22 +233,11 @@ fn rule_success_a_radical_is_read_as_a_nucleus() {
     let [Item::Atom(atom)] = items.as_slice() else {
         panic!("one atom");
     };
-    let Nucleus::Radical(body) = &atom.nucleus else {
+    let Nucleus::Radical(radical) = &atom.nucleus else {
         panic!("the nucleus is a radical");
     };
-    assert_eq!(body.len(), 3);
+    assert_eq!(radical.body.len(), 3);
     assert_eq!(atom.class, Class::Ord);
-}
-
-#[test]
-fn a_root_with_an_index_is_an_error() {
-    assert!(matches!(
-        Formula::parse(r"\sqrt[3]{a}"),
-        Err(prelum_math::Error::Unsupported {
-            what: "a root with an index",
-            ..
-        })
-    ));
 }
 
 #[test]

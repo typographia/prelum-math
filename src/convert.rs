@@ -15,7 +15,9 @@ use prelum_box::{
 };
 use prelum_font_tfm::Tag;
 
-use crate::atom::{Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Script};
+use crate::atom::{
+    Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Radical, Script,
+};
 use crate::delim::{char_box, var_delimiter};
 use crate::fonts::MathFonts;
 use crate::style::{Size, Style};
@@ -422,8 +424,8 @@ fn append_nucleus(
             list.push(make_fraction(fraction, style, fonts, params));
             0
         }
-        Nucleus::Radical(body) => {
-            list.push(make_radical(body, style, fonts, params));
+        Nucleus::Radical(radical) => {
+            list.push(make_radical(radical, style, fonts, params));
             0
         }
         Nucleus::LeftRight(pair) => {
@@ -878,9 +880,14 @@ fn make_fraction(
 /// display style and three quarters of a rule thickness otherwise.  The sign
 /// is chosen for the body's height plus that clearance, and the rule is as
 /// thick as the sign is tall, which is how the two line up.
-fn make_radical(body: &[Item], style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
+fn make_radical(
+    radical: &Radical,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Node {
     let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
-    let mut x = clean_box_items(body, style.cramped(), fonts, params);
+    let mut x = clean_box_items(&radical.body, style.cramped(), fonts, params);
     let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
     let mut clearance = if style.code() < Style::Text.code() {
         rule + (x_height * 4).abs() / 4
@@ -900,8 +907,25 @@ fn make_radical(body: &[Item], style: Style, fonts: &impl MathFonts, params: &Pa
     }
     sign.shift = -(x.dims.height + clearance);
     let over = overbar(&mut x, clearance, sign.dims.height);
-    let packed = HList::packed(vec![Node::HList(sign), over], Target::Natural);
-    Node::HList(packed)
+    let core = HList::packed(vec![Node::HList(sign), over], Target::Natural);
+    let Some(index) = &radical.index else {
+        return Node::HList(core);
+    };
+
+    // plain.tex's `\root` (plain.tex:1018): the index in script_script
+    // style, raised by three fifths of the sign's height less its depth,
+    // and 5mu before it, 10mu back over it.
+    let mut index = clean_box_items(index, Style::ScriptScript, fonts, params);
+    let raise = xn_over_d(core.dims.height - core.dims.depth, 6, 10);
+    index.shift = -Scaled::try_from(raise).unwrap_or(0);
+    let mu = cur_mu(style, fonts);
+    let list = vec![
+        Node::Kern(5 * mu),
+        Node::HList(index),
+        Node::Kern(-10 * mu),
+        Node::HList(core),
+    ];
+    Node::HList(HList::packed(list, Target::Natural))
 }
 
 /// `make_left_right` (tex.web:15017): the two delimiters of a

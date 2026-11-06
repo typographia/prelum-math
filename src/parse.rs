@@ -30,7 +30,9 @@ use core::fmt;
 
 use prelum_box::{Glue, HList, Scaled};
 
-use crate::atom::{Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Script};
+use crate::atom::{
+    Atom, Bar, Class, Fraction, Item, LeftRight, Limits, MathChar, Nucleus, Radical, Script,
+};
 use crate::convert::{mlist_to_hlist, Parameters};
 use crate::delim::Delimiter;
 use crate::fonts::MathFonts;
@@ -94,6 +96,18 @@ pub enum Error {
         /// The byte offset where it starts.
         at: usize,
     },
+    /// A `\of` with no `\root` in front of it.
+    UnmatchedOf {
+        /// The byte offset of the backslash.
+        at: usize,
+    },
+    /// A list that the input ended before its terminator.
+    Unclosed {
+        /// What was left open, in the words a message uses.
+        what: &'static str,
+        /// The byte offset where the input ended.
+        at: usize,
+    },
 }
 
 impl fmt::Display for Error {
@@ -115,6 +129,8 @@ impl fmt::Display for Error {
             Error::UnmatchedRight { at } => write!(f, "\\right has no \\left (at byte {at})"),
             Error::MissingRight { at } => write!(f, "unmatched \\left (at byte {at})"),
             Error::BadDelimiter { at } => write!(f, "not a delimiter (at byte {at})"),
+            Error::UnmatchedOf { at } => write!(f, "\\of has no \\root (at byte {at})"),
+            Error::Unclosed { what, at } => write!(f, "{what} was not closed (at byte {at})"),
         }
     }
 }
@@ -199,6 +215,10 @@ enum Terminator {
     Brace,
     /// The `\right` that closes a `\left`.
     Right,
+    /// The `]` that closes a root index.
+    Bracket,
+    /// The `\of` that closes a `\root`'s index.
+    Of,
 }
 
 impl Parser<'_> {
@@ -215,9 +235,22 @@ impl Parser<'_> {
                     Terminator::End => Ok(items),
                     Terminator::Brace => Err(Error::Unbalanced { at: self.at }),
                     Terminator::Right => Err(Error::MissingRight { at: self.at }),
+                    Terminator::Bracket => Err(Error::Unclosed {
+                        what: "the index of a radical",
+                        at: self.at,
+                    }),
+                    Terminator::Of => Err(Error::Unclosed {
+                        what: "\\root",
+                        at: self.at,
+                    }),
                 };
             };
             if terminator == Terminator::Brace && byte == b'}' {
+                self.at += 1;
+                self.family = family;
+                return Ok(items);
+            }
+            if terminator == Terminator::Bracket && byte == b']' {
                 self.at += 1;
                 self.family = family;
                 return Ok(items);
@@ -226,6 +259,11 @@ impl Parser<'_> {
                 // `\right` ends the group `\left` opened; its delimiter is
                 // what the caller reads next (tex.web:22369).
                 self.at += 1 + "right".len();
+                self.family = family;
+                return Ok(items);
+            }
+            if terminator == Terminator::Of && self.at_command("of") {
+                // `\of` belongs to `\root`; the caller consumes it.
                 self.family = family;
                 return Ok(items);
             }
@@ -700,19 +738,34 @@ impl Parser<'_> {
             }
             "sqrt" => {
                 self.space();
-                if self.peek() == Some(b'[') {
-                    return Err(Error::Unsupported {
-                        what: "a root with an index",
-                        at,
-                    });
-                }
+                let index = if self.peek() == Some(b'[') {
+                    self.at += 1;
+                    Some(self.list(Terminator::Bracket)?)
+                } else {
+                    None
+                };
                 let body = self.fraction_field("the body of a radical")?;
                 Ok(Some(Item::Atom(Atom::new(
                     Class::Ord,
-                    Nucleus::Radical(body),
+                    Nucleus::Radical(Radical { body, index }),
                 ))))
             }
-            "radical" | "root" | "of" => Err(Error::Unsupported {
+            "root" => {
+                // `\root n \of` is plain.tex's macro (plain.tex:1018): the
+                // index is everything up to `\of`, and the body follows.
+                let index = self.list(Terminator::Of)?;
+                self.at += 1 + "of".len();
+                let body = self.fraction_field("the body of a radical")?;
+                Ok(Some(Item::Atom(Atom::new(
+                    Class::Ord,
+                    Nucleus::Radical(Radical {
+                        body,
+                        index: Some(index),
+                    }),
+                ))))
+            }
+            "of" => Err(Error::UnmatchedOf { at }),
+            "radical" => Err(Error::Unsupported {
                 what: "a radical primitive",
                 at,
             }),
@@ -1099,9 +1152,9 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
         Nucleus::Char(ch) => Ok(Script::Char(ch)),
         Nucleus::List(items) => Ok(Script::List(items)),
         Nucleus::Empty => Ok(Script::List(Vec::new())),
-        Nucleus::Radical(body) => Ok(Script::List(vec![Item::Atom(Atom::new(
+        Nucleus::Radical(radical) => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Ord,
-            Nucleus::Radical(body),
+            Nucleus::Radical(radical),
         ))])),
         // `x^\overline{y}` is one field whose only item is the accented body.
         Nucleus::Over(body) => Ok(Script::List(vec![Item::Atom(Atom::new(

@@ -66,7 +66,7 @@ pub enum Nucleus {
     Fraction(Box<Fraction>),
     /// A radical: the body under the sign (tex.web:14476).  The sign is the
     /// one `\radical"270370` names, which is what `\sqrt` expands to.
-    Radical(Vec<Item>),
+    Radical(Radical),
     /// A `\left...\right` pair (tex.web:13530).
     LeftRight(Box<LeftRight>),
     /// `\overline`: the body with a rule across its top (tex.web:14434).
@@ -85,6 +85,24 @@ pub enum Nucleus {
     Node(Node),
     /// Nothing: `{}` in a formula.
     Empty,
+}
+
+/// A radical: the body under a sign, and the index of `\root n \of`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Radical {
+    /// The list under the sign.
+    pub body: Vec<Item>,
+    /// The index of `\root`, set at script_script style to the left of the
+    /// sign (plain.tex:1018).
+    pub index: Option<Vec<Item>>,
+}
+
+impl Radical {
+    /// The square root of `body`, with no index.
+    #[must_use]
+    pub fn new(body: Vec<Item>) -> Radical {
+        Radical { body, index: None }
+    }
 }
 
 /// A `\left...\right` pair: two delimiters around a list of their own.
