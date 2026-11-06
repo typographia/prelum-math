@@ -69,6 +69,10 @@ pub enum Nucleus {
     Radical(Vec<Item>),
     /// A `\left...\right` pair (tex.web:13530).
     LeftRight(Box<LeftRight>),
+    /// `\overline`: the body with a rule across its top (tex.web:14434).
+    Over(Vec<Item>),
+    /// `\underline`: the body with a rule under it (tex.web:14442).
+    Under(Vec<Item>),
     /// A node the caller has already built, such as an `\hbox`.
     Node(Node),
     /// Nothing: `{}` in a formula.

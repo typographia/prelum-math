@@ -705,12 +705,19 @@ impl Parser<'_> {
                     at,
                 })
             }
-            "overline" | "underline" | "hat" | "bar" | "vec" | "dot" | "ddot" | "tilde" => {
-                Err(Error::Unsupported {
-                    what: "accents",
-                    at,
-                })
+            "overline" | "underline" => {
+                let body = self.fraction_field("the body of an accent")?;
+                let nucleus = if name == "overline" {
+                    Nucleus::Over(body)
+                } else {
+                    Nucleus::Under(body)
+                };
+                Ok(Some(Item::Atom(Atom::new(Class::Ord, nucleus))))
             }
+            "hat" | "bar" | "vec" | "dot" | "ddot" | "tilde" => Err(Error::Unsupported {
+                what: "accents",
+                at,
+            }),
             "begin" | "end" => Err(Error::Unsupported {
                 what: "environments",
                 at,
@@ -928,6 +935,15 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
         Nucleus::Radical(body) => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Ord,
             Nucleus::Radical(body),
+        ))])),
+        // `x^\overline{y}` is one field whose only item is the accented body.
+        Nucleus::Over(body) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Over(body),
+        ))])),
+        Nucleus::Under(body) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Under(body),
         ))])),
         // `x^\frac{1}{2}` is one field whose only item is the fraction.
         Nucleus::Fraction(fraction) => Ok(Script::List(vec![Item::Atom(Atom::new(

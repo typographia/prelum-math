@@ -423,6 +423,14 @@ fn append_nucleus(
             list.push(make_left_right(pair, style, fonts, params));
             0
         }
+        Nucleus::Over(body) => {
+            list.push(make_over(body, style, fonts, params));
+            0
+        }
+        Nucleus::Under(body) => {
+            list.push(make_under(body, style, fonts, params));
+            0
+        }
         Nucleus::Char(ch) => {
             let Some((id, tfm)) = fonts.font(style.size(), ch.family) else {
                 return 0;
@@ -902,6 +910,36 @@ fn make_left_right(
     let right = var_delimiter(pair.right, style, delta, fonts, params);
     let list = vec![Node::HList(left), Node::HList(body), Node::HList(right)];
     Node::HList(HList::packed(list, Target::Natural))
+}
+
+/// `make_over` (tex.web:14434): a rule across the top of the body.
+///
+/// The body is set in the cramped style, the rule is one thickness thick,
+/// and the clearance under it is three thicknesses.
+fn make_over(body: &[Item], style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
+    let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
+    let mut x = clean_box_items(body, style.cramped(), fonts, params);
+    overbar(&mut x, 3 * rule, rule)
+}
+
+/// `make_under` (tex.web:14442): a rule under the body.
+///
+/// The vlist is the body, a kern of three thicknesses and the rule; its
+/// height stays the body's and its depth is what the rule adds.
+fn make_under(body: &[Item], style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
+    let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
+    let x = clean_box_items(body, style, fonts, params);
+    let width = x.dims.width;
+    let height = x.dims.height;
+    let list = vec![
+        Node::HList(x),
+        Node::Kern(3 * rule),
+        Node::Rule(Rule::new(width, rule, 0)),
+    ];
+    let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
+    let depth = v.dims.height + v.dims.depth + rule - height;
+    v.dims = Dimensions::new(width, height, depth);
+    Node::VList(v)
 }
 
 /// `overbar` (tex.web:13884): a rule over a box, with a kern of clearance
