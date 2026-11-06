@@ -38,7 +38,7 @@ pub mod parse;
 pub mod style;
 mod symbols;
 
-pub use atom::{Atom, Bar, Class, Fraction, Item, MathChar, Nucleus, Script};
+pub use atom::{Atom, Bar, Class, Fraction, Item, LeftRight, MathChar, Nucleus, Script};
 pub use convert::{mlist_to_hlist, Parameters};
 pub use delim::{var_delimiter, Delimiter, RADICAL};
 pub use fonts::{Families, MathFonts};

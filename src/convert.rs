@@ -3,8 +3,8 @@
 //! Reference: the two passes of `mlist_to_hlist` (tex.web:14256), the
 //! bin-to-ord rewrite (tex.web:14356), the spacing string (tex.web:15062),
 //! @<Append inter-element spacing@> (tex.web:15073), `math_glue`
-//! (tex.web:14098), @<Create a character node@> (tex.web:14855) and
-//! `make_scripts` (tex.web:14883).
+//! (tex.web:14098), @<Create a character node@> (tex.web:14855),
+//! `make_scripts` (tex.web:14883) and `make_left_right` (tex.web:15017).
 //!
 //! The first pass classifies the atoms — a binary operator where none can
 //! stand becomes ordinary — and the second walks the list, inserting the
@@ -14,14 +14,15 @@ use prelum_box::{
     Dimensions, Glue, Glyph, HList, Node, Order, Rule, Scaled, Target, VList, MAX_DIMEN,
 };
 
-use crate::atom::{Atom, Bar, Class, Fraction, Item, Nucleus, Script};
+use crate::atom::{Atom, Bar, Class, Fraction, Item, LeftRight, Nucleus, Script};
+use crate::delim::var_delimiter;
 use crate::fonts::MathFonts;
 use crate::style::{Size, Style};
 
 /// The parameters a formula reads from the interpreter's eqtb.
 ///
-/// They are the three math skips and `\scriptspace`; everything else the
-/// conversion needs is a font parameter.
+/// They are the three math skips, `\scriptspace` and the two delimiter
+/// parameters; everything else the conversion needs is a font parameter.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Parameters {
     /// `\thinmuskip`.
@@ -34,17 +35,25 @@ pub struct Parameters {
     pub script_space: Scaled,
     /// `\nulldelimiterspace`: the width a missing delimiter takes.
     pub null_delimiter_space: Scaled,
+    /// `\delimiterfactor`: the thousandths of the distance from the axis
+    /// that a variable delimiter must span (tex.web:4938).
+    pub delimiter_factor: i32,
+    /// `\delimitershortfall`: how much of that distance a delimiter may
+    /// leave uncovered (tex.web:5312).
+    pub delimiter_shortfall: Scaled,
 }
 
 impl Parameters {
-    /// Plain TeX's values: 3mu, 4mu plus 2mu minus 4mu, 5mu plus 5mu, and
-    /// half a point of script space.
+    /// Plain TeX's values: 3mu, 4mu plus 2mu minus 4mu, 5mu plus 5mu, half a
+    /// point of script space, a factor of 901 and a shortfall of 5pt.
     pub const PLAIN: Parameters = Parameters {
         thin: Glue::new(3 * 65536, 0, 0),
         med: Glue::new(4 * 65536, 2 * 65536, 4 * 65536),
         thick: Glue::new(5 * 65536, 5 * 65536, 0),
         script_space: 32768,
         null_delimiter_space: 78_643,
+        delimiter_factor: 901,
+        delimiter_shortfall: 5 * 65536,
     };
 }
 
@@ -72,11 +81,30 @@ pub fn mlist_to_hlist(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> HList {
+    mlist_to_hlist_measured(items, style, fonts, params).0
+}
+
+/// The same, and the tallest height and deepest depth of any atom in the
+/// list, which is what a `\left`/`\right` pair is sized from
+/// (tex.web:14278, tex.web:15017).
+///
+/// TeX records `max_h` and `max_d` while the first pass turns each noad into
+/// its `new_hlist`, so the numbers cover the atoms of this list and nothing
+/// else: the two delimiter noads of a pair are in the body's own list and do
+/// not contribute.
+fn mlist_to_hlist_measured(
+    items: &[Item],
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> (HList, Scaled, Scaled) {
     let classes = effective_classes(items);
     let mut list = Vec::new();
     let mut previous: Option<Class> = None;
     let mut next_atom = 0;
     let mut style = style;
+    let mut max_h = 0;
+    let mut max_d = 0;
 
     for item in items {
         match item {
@@ -96,6 +124,9 @@ pub fn mlist_to_hlist(
                 if atom.has_scripts() {
                     make_scripts(&mut list, start, atom, delta, style, fonts, params);
                 }
+                let dims = HList::natural(&list[start..]);
+                max_h = max_h.max(dims.height);
+                max_d = max_d.max(dims.depth);
                 previous = Some(class);
             }
             // Anything that is not an atom is copied through and does not
@@ -107,7 +138,7 @@ pub fn mlist_to_hlist(
         }
     }
 
-    HList::packed(list, Target::Natural)
+    (HList::packed(list, Target::Natural), max_h, max_d)
 }
 
 /// The class each atom ends up with after the first pass.
@@ -197,6 +228,10 @@ fn append_nucleus(
         }
         Nucleus::Radical(body) => {
             list.push(make_radical(body, style, fonts, params));
+            0
+        }
+        Nucleus::LeftRight(pair) => {
+            list.push(make_left_right(pair, style, fonts, params));
             0
         }
         Nucleus::Char(ch) => {
@@ -449,6 +484,40 @@ fn make_radical(body: &[Item], style: Style, fonts: &impl MathFonts, params: &Pa
     let over = overbar(&mut x, clearance, sign.dims.height);
     let packed = HList::packed(vec![Node::HList(sign), over], Target::Natural);
     Node::HList(packed)
+}
+
+/// `make_left_right` (tex.web:15017): the two delimiters of a
+/// `\left...\right` pair, sized to span the body and centered on the axis.
+///
+/// The body is a math list of its own, so its tallest and deepest atoms are
+/// measured first.  The distance from the axis to the farther edge is what
+/// both delimiters must cover; `\delimiterfactor` says how many thousandths
+/// of it are required and `\delimitershortfall` how much may be left over,
+/// whichever asks for more.
+fn make_left_right(
+    pair: &LeftRight,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Node {
+    let (body, max_h, max_d) = mlist_to_hlist_measured(&pair.body, style, fonts, params);
+
+    let axis = symbol_param(fonts, style.size(), AXIS_HEIGHT);
+    let below = max_d + axis;
+    let above = max_h - axis;
+    let distance = below.max(above);
+    let mut delta = (distance / 500).saturating_mul(params.delimiter_factor);
+    let least = distance
+        .saturating_mul(2)
+        .saturating_sub(params.delimiter_shortfall);
+    if delta < least {
+        delta = least;
+    }
+
+    let left = var_delimiter(pair.left, style, delta, fonts, params);
+    let right = var_delimiter(pair.right, style, delta, fonts, params);
+    let list = vec![Node::HList(left), Node::HList(body), Node::HList(right)];
+    Node::HList(HList::packed(list, Target::Natural))
 }
 
 /// `overbar` (tex.web:13884): a rule over a box, with a kern of clearance

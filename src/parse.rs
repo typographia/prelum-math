@@ -7,11 +7,11 @@
 //!
 //! The parser is small on purpose.  It reads what a formula is made of --
 //! characters, the commands plain TeX gives a math code to, braced groups,
-//! scripts, the class and family commands, the spacing commands and the four
-//! style commands, fractions and their bars -- and refuses the rest with
-//! [`Error::Unsupported`] rather than guessing.  Radicals, delimiters and
-//! text in math are the next slices; a caller that meets one gets an error
-//! with its position, not a wrong picture.
+//! scripts, the class and family commands, the spacing commands, the four
+//! style commands, fractions and their bars, radicals and the
+//! `\left...\right` pair -- and refuses the rest with [`Error::Unsupported`]
+//! rather than guessing.  Text in math is the next slice; a caller that meets
+//! it gets an error with its position, not a wrong picture.
 //!
 //! # Example
 //!
@@ -30,8 +30,9 @@ use core::fmt;
 
 use prelum_box::{Glue, HList, Scaled};
 
-use crate::atom::{Atom, Bar, Class, Fraction, Item, MathChar, Nucleus, Script};
+use crate::atom::{Atom, Bar, Class, Fraction, Item, LeftRight, MathChar, Nucleus, Script};
 use crate::convert::{mlist_to_hlist, Parameters};
+use crate::delim::Delimiter;
 use crate::fonts::MathFonts;
 use crate::style::Style;
 use crate::symbols;
@@ -78,6 +79,21 @@ pub enum Error {
         /// The byte offset of the second marker.
         at: usize,
     },
+    /// A `\right` with no `\left` in front of it.
+    UnmatchedRight {
+        /// The byte offset of the backslash.
+        at: usize,
+    },
+    /// A `\left` that the input ended before its `\right`.
+    MissingRight {
+        /// The byte offset where the input ended.
+        at: usize,
+    },
+    /// Something that is not a delimiter where one was needed.
+    BadDelimiter {
+        /// The byte offset where it starts.
+        at: usize,
+    },
 }
 
 impl fmt::Display for Error {
@@ -96,6 +112,9 @@ impl fmt::Display for Error {
             Error::DoubleScript { which, at } => {
                 write!(f, "double {which} (at byte {at})")
             }
+            Error::UnmatchedRight { at } => write!(f, "\\right has no \\left (at byte {at})"),
+            Error::MissingRight { at } => write!(f, "unmatched \\left (at byte {at})"),
+            Error::BadDelimiter { at } => write!(f, "not a delimiter (at byte {at})"),
         }
     }
 }
@@ -116,7 +135,7 @@ impl Formula {
             family: None,
         };
         Ok(Formula {
-            items: parser.list(None)?,
+            items: parser.list(Terminator::End)?,
         })
     }
 
@@ -161,9 +180,20 @@ struct Parser<'a> {
     family: Option<u8>,
 }
 
+/// What ends a math list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Terminator {
+    /// The end of the input.
+    End,
+    /// The `}` that closes a group.
+    Brace,
+    /// The `\right` that closes a `\left`.
+    Right,
+}
+
 impl Parser<'_> {
     /// The items up to `terminator`, which is consumed when it is there.
-    fn list(&mut self, terminator: Option<u8>) -> Result<Vec<Item>, Error> {
+    fn list(&mut self, terminator: Terminator) -> Result<Vec<Item>, Error> {
         // A family switch lasts to the end of its group, so the list saves
         // the one it inherited and puts it back before it returns.
         let family = self.family;
@@ -172,19 +202,27 @@ impl Parser<'_> {
             self.space();
             let Some(byte) = self.peek() else {
                 return match terminator {
-                    Some(_) => Err(Error::Unbalanced { at: self.at }),
-                    None => Ok(items),
+                    Terminator::End => Ok(items),
+                    Terminator::Brace => Err(Error::Unbalanced { at: self.at }),
+                    Terminator::Right => Err(Error::MissingRight { at: self.at }),
                 };
             };
-            if Some(byte) == terminator {
+            if terminator == Terminator::Brace && byte == b'}' {
                 self.at += 1;
+                self.family = family;
+                return Ok(items);
+            }
+            if terminator == Terminator::Right && self.at_command("right") {
+                // `\right` ends the group `\left` opened; its delimiter is
+                // what the caller reads next (tex.web:22369).
+                self.at += 1 + "right".len();
                 self.family = family;
                 return Ok(items);
             }
             match byte {
                 b'{' => {
                     self.at += 1;
-                    let inner = self.list(Some(b'}'))?;
+                    let inner = self.list(Terminator::Brace)?;
                     items.push(Item::Atom(Atom::new(Class::Ord, Nucleus::List(inner))));
                     self.scripts(&mut items)?;
                 }
@@ -240,6 +278,17 @@ impl Parser<'_> {
 
     fn peek(&self) -> Option<u8> {
         self.source.get(self.at).copied()
+    }
+
+    /// Whether the cursor is at the control word `name`, and not at a longer
+    /// word that begins with it.
+    fn at_command(&self, name: &str) -> bool {
+        if self.peek() != Some(b'\\') {
+            return false;
+        }
+        let after = self.at + 1 + name.len();
+        self.source[self.at + 1..].starts_with(name.as_bytes())
+            && !matches!(self.source.get(after), Some(byte) if byte.is_ascii_alphabetic())
     }
 
     fn space(&mut self) {
@@ -444,7 +493,7 @@ impl Parser<'_> {
             None => Err(Error::MissingArgument { what, at }),
             Some(b'{') => {
                 self.at += 1;
-                Ok(Script::List(self.list(Some(b'}'))?))
+                Ok(Script::List(self.list(Terminator::Brace)?))
             }
             Some(b'^' | b'_' | b'}') => Err(Error::MissingArgument { what, at }),
             Some(b'\\') => {
@@ -610,8 +659,20 @@ impl Parser<'_> {
                 what: "a radical primitive",
                 at,
             }),
-            "left" | "right" | "middle" => Err(Error::Unsupported {
-                what: "delimiters",
+            "left" => {
+                let left = self.delimiter("a delimiter after \\left")?;
+                let body = self.list(Terminator::Right)?;
+                let right = self.delimiter("a delimiter after \\right")?;
+                Ok(Some(Item::Atom(Atom::new(
+                    Class::Inner,
+                    Nucleus::LeftRight(Box::new(LeftRight { left, right, body })),
+                ))))
+            }
+            // `\right` is consumed by the list `\left` opened, so one here
+            // has nothing to close.
+            "right" => Err(Error::UnmatchedRight { at }),
+            "middle" => Err(Error::Unsupported {
+                what: "a middle delimiter",
                 at,
             }),
             "text" | "mbox" | "hbox" | "vbox" | "textnormal" | "textrm" | "textbf" | "textit" => {
@@ -687,7 +748,7 @@ impl Parser<'_> {
             None => Err(Error::MissingArgument { what, at }),
             Some(b'{') => {
                 self.at += 1;
-                let items = self.list(Some(b'}'))?;
+                let items = self.list(Terminator::Brace)?;
                 Ok(Item::Atom(Atom::new(Class::Ord, Nucleus::List(items))))
             }
             Some(b'\\') => self.command()?.ok_or(Error::MissingArgument { what, at }),
@@ -728,7 +789,7 @@ impl Parser<'_> {
             None | Some(b'}') => Err(Error::MissingArgument { what, at }),
             Some(b'{') => {
                 self.at += 1;
-                self.list(Some(b'}'))
+                self.list(Terminator::Brace)
             }
             Some(b'\\') => {
                 let item = self.command()?.ok_or(Error::MissingArgument { what, at })?;
@@ -736,6 +797,39 @@ impl Parser<'_> {
             }
             Some(_) => Ok(vec![self.character()?]),
         }
+    }
+
+    /// A delimiter after `\left` or `\right` (tex.web:22040).
+    ///
+    /// The forms TeX accepts are a character with a `\delcode`, a control
+    /// symbol such as `\{`, a command such as `\langle`, and `.` for the
+    /// null delimiter.
+    fn delimiter(&mut self, what: &'static str) -> Result<Delimiter, Error> {
+        self.space();
+        let at = self.at;
+        let Some(byte) = self.peek() else {
+            return Err(Error::MissingArgument { what, at });
+        };
+        if byte == b'.' {
+            self.at += 1;
+            return Ok(NULL_DELIMITER);
+        }
+        if byte != b'\\' {
+            self.at += 1;
+            return delimiter_char(byte).ok_or(Error::BadDelimiter { at });
+        }
+        self.at += 1;
+        let start = self.at;
+        while matches!(self.peek(), Some(byte) if byte.is_ascii_alphabetic()) {
+            self.at += 1;
+        }
+        if self.at == start {
+            let symbol = self.peek().ok_or(Error::MissingArgument { what, at })?;
+            self.at += 1;
+            return delimiter_symbol(symbol).ok_or(Error::BadDelimiter { at });
+        }
+        let name = core::str::from_utf8(&self.source[start..self.at]).expect("ASCII");
+        delimiter_command(name).ok_or(Error::BadDelimiter { at })
     }
 
     /// A class command: its argument's class becomes `class`.
@@ -799,11 +893,93 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
             Class::Inner,
             Nucleus::Fraction(fraction),
         ))])),
+        // `x^\left(...\right)` is not TeX, which wants braces, but the field
+        // is the pair either way.
+        Nucleus::LeftRight(pair) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Inner,
+            Nucleus::LeftRight(pair),
+        ))])),
         Nucleus::Node(_) => Err(Error::Unsupported {
             what: "a node in a script",
             at,
         }),
     }
+}
+
+/// The null delimiter: `.` after `\left` or `\right` (tex.web:22040).
+const NULL_DELIMITER: Delimiter = Delimiter::new(MathChar::new(0, 0), MathChar::new(0, 0));
+
+/// The characters plain TeX gives a `\delcode` (plain.tex:122), as the small
+/// and large variants of a delimiter code (tex.web:22052).
+fn delimiter_char(byte: u8) -> Option<Delimiter> {
+    let (small_family, small_char, large_family, large_char) = match byte {
+        b'(' => (0, 0x28, 3, 0x00),
+        b')' => (0, 0x29, 3, 0x01),
+        b'[' => (0, 0x5B, 3, 0x02),
+        b']' => (0, 0x5D, 3, 0x03),
+        b'<' => (2, 0x68, 3, 0x0A),
+        b'>' => (2, 0x69, 3, 0x0B),
+        b'/' => (0, 0x2F, 3, 0x0E),
+        b'|' => (2, 0x6A, 3, 0x0C),
+        b'\\' => (2, 0x6E, 3, 0x0F),
+        _ => return None,
+    };
+    Some(delimiter(
+        small_family,
+        small_char,
+        large_family,
+        large_char,
+    ))
+}
+
+/// The control symbols that stand for a delimiter: `\{`, `\}`, `\|`, `\\`.
+fn delimiter_symbol(byte: u8) -> Option<Delimiter> {
+    match byte {
+        b'{' => Some(delimiter(2, 0x66, 3, 0x08)),
+        b'}' => Some(delimiter(2, 0x67, 3, 0x09)),
+        b'|' | b'\\' => delimiter_char(byte),
+        _ => None,
+    }
+}
+
+/// The commands plain TeX defines with `\delimiter` (plain.tex:966).
+fn delimiter_command(name: &str) -> Option<Delimiter> {
+    let (small_family, small_char, large_family, large_char) = match name {
+        "lbrace" => (2, 0x66, 3, 0x08),
+        "rbrace" => (2, 0x67, 3, 0x09),
+        "langle" => (2, 0x68, 3, 0x0A),
+        "rangle" => (2, 0x69, 3, 0x0B),
+        "lfloor" => (2, 0x62, 3, 0x04),
+        "rfloor" => (2, 0x63, 3, 0x05),
+        "lceil" => (2, 0x64, 3, 0x06),
+        "rceil" => (2, 0x65, 3, 0x07),
+        "vert" => (2, 0x6A, 3, 0x0C),
+        "Vert" => (2, 0x6B, 3, 0x0D),
+        "uparrow" => (2, 0x22, 3, 0x78),
+        "downarrow" => (2, 0x23, 3, 0x79),
+        "updownarrow" => (2, 0x6C, 3, 0x7F),
+        "backslash" => (2, 0x6E, 3, 0x0F),
+        "lmoustache" => (3, 0x7A, 3, 0x40),
+        "rmoustache" => (3, 0x7B, 3, 0x41),
+        "arrowvert" => (2, 0x6A, 3, 0x3C),
+        "Arrowvert" => (2, 0x6B, 3, 0x3D),
+        "bracevert" => (7, 0x7C, 3, 0x3E),
+        _ => return None,
+    };
+    Some(delimiter(
+        small_family,
+        small_char,
+        large_family,
+        large_char,
+    ))
+}
+
+/// A delimiter from the four numbers a delimiter code holds.
+fn delimiter(small_family: u8, small_char: u32, large_family: u8, large_char: u32) -> Delimiter {
+    Delimiter::new(
+        MathChar::new(small_family, small_char),
+        MathChar::new(large_family, large_char),
+    )
 }
 
 /// The class, family and character a packed math code names.

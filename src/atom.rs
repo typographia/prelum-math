@@ -6,6 +6,8 @@
 
 use prelum_box::{Glue, Node, Scaled};
 
+use crate::delim::Delimiter;
+
 /// The eight classes an atom can have (tex.web:13446).
 ///
 /// The order is the order of the rows and columns of the spacing table, so a
@@ -65,10 +67,28 @@ pub enum Nucleus {
     /// A radical: the body under the sign (tex.web:14476).  The sign is the
     /// one `\radical"270370` names, which is what `\sqrt` expands to.
     Radical(Vec<Item>),
+    /// A `\left...\right` pair (tex.web:13530).
+    LeftRight(Box<LeftRight>),
     /// A node the caller has already built, such as an `\hbox`.
     Node(Node),
     /// Nothing: `{}` in a formula.
     Empty,
+}
+
+/// A `\left...\right` pair: two delimiters around a list of their own.
+///
+/// `\left` opens a new math list and `\right` closes it, so the body is a
+/// list like any other and the delimiters are sized from it alone
+/// (tex.web:15017).  Both delimiters are chosen for the same distance from
+/// the axis, which is why a pair always matches.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LeftRight {
+    /// The delimiter written after `\left`.
+    pub left: Delimiter,
+    /// The delimiter written after `\right`.
+    pub right: Delimiter,
+    /// The list between them, set at the style the pair is used in.
+    pub body: Vec<Item>,
 }
 
 /// How thick the line between a fraction's halves is (tex.web:14590).
