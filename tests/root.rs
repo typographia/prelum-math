@@ -24,8 +24,8 @@ fn word(width: u8, italic: u8, height: u8, depth: u8, tag: u8, remainder: u8) ->
 }
 
 /// The font the root tests use: `a`, a digit for the index, and an
-/// extensible radical sign.
-fn font() -> Tfm {
+/// extensible radical sign.  `quad` is fontdimen 7, the math unit's base.
+fn font(quad: u32) -> Tfm {
     let first = 0x30_u16; // `0`
     let last = 0x73_u16; // the module of the recipe
     let chars = usize::from(last - first + 1);
@@ -73,7 +73,7 @@ fn font() -> Tfm {
     put32(&mut b, ext_at, 0x7100_7273); // top 0x71, no mid, bottom 0x72, module 0x73
     let param_at = ext_at + ne * 4;
     for (index, value) in [
-        (6, 0x0010_0000),  // quad: one em
+        (6, quad),
         (7, 0x0000_8000),  // rule thickness: 0.03125em
         (11, 0x0006_0000), // null delimiter space: 0.375em
         (21, 0x0004_0000), // axis height: 0.25em
@@ -83,23 +83,24 @@ fn font() -> Tfm {
     Tfm::parse(&b).expect("the font is valid")
 }
 
-fn families(tfm: &Tfm) -> Families<'_> {
-    let mut fonts = Families::new();
-    for (size, id) in [(Size::Text, 7), (Size::Script, 8), (Size::ScriptScript, 9)] {
-        for family in 0..4 {
-            fonts.set(size, family, id, tfm);
-        }
-    }
-    fonts
+fn set(tex: &str, style: Style) -> Vec<Node> {
+    set_with(tex, style, [0x0010_0000; 3])
 }
 
-fn set(tex: &str, style: Style) -> Vec<Node> {
+/// The same, with a quad for each of the three sizes.
+fn set_with(tex: &str, style: Style, quads: [u32; 3]) -> Vec<Node> {
     let items = Formula::parse(tex)
         .expect("the formula parses")
         .items()
         .to_vec();
-    let tfm = font();
-    mlist_to_hlist(&items, style, &families(&tfm), &Parameters::PLAIN).list
+    let fonts_of = [font(quads[0]), font(quads[1]), font(quads[2])];
+    let mut fonts = Families::new();
+    for (size, id) in [(Size::Text, 7), (Size::Script, 8), (Size::ScriptScript, 9)] {
+        for family in 0..4 {
+            fonts.set(size, family, id, &fonts_of[size.index()]);
+        }
+    }
+    mlist_to_hlist(&items, style, &fonts, &Parameters::PLAIN).list
 }
 
 fn indexed(nodes: &[Node]) -> HList {
@@ -160,10 +161,30 @@ fn rule_success_the_index_is_raised_by_three_fifths() {
 
 #[test]
 fn rule_success_the_index_stands_before_the_sign() {
-    // 5mu before the index and 10mu back over the sign, at one em per quad.
+    // One math unit is the quad divided by 18, truncated, as `x_over_n`
+    // does; the quad is one em in this font, so 5mu is 182,040 and -10mu is
+    // -364,080.
+    let quad = 655_360;
+    let mu = quad / 18;
+    assert_eq!(mu, 36_408);
     let boxed = indexed(&set(r"\sqrt[3]{a}", Style::Text));
-    assert_eq!(kerns(&boxed.list), vec![182_040, -364_080]);
+    assert_eq!(kerns(&boxed.list), vec![5 * mu, -10 * mu]);
     assert_eq!(boxed.dims.width, 637_160);
+}
+
+#[test]
+fn the_math_unit_comes_from_the_style_the_root_is_set_in() {
+    // The text quad is one em, the script quad half, and the
+    // script_script quad a quarter; a root set in script style must take
+    // the half-em one, not the quarter the index is set at.
+    let boxed = indexed(&set_with(
+        r"\sqrt[3]{a}",
+        Style::Script,
+        [0x0010_0000, 0x0008_0000, 0x0004_0000],
+    ));
+    let mu = 327_680 / 18;
+    assert_eq!(mu, 18_204);
+    assert_eq!(kerns(&boxed.list), vec![5 * mu, -10 * mu]);
 }
 
 #[test]
