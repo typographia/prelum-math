@@ -122,6 +122,9 @@ pub enum Nucleus {
     Phantom(Phantom),
     /// A node the caller has already built, such as an `\hbox`.
     Node(Node),
+    /// A vertical list centered on the axis: what `\vcenter` makes
+    /// (`make_vcenter`, tex.web:14455).
+    VCenter(Node),
     /// Nothing: `{}` in a formula.
     Empty,
 }

@@ -1721,7 +1721,7 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
             Class::Ord,
             Nucleus::Box(boxed),
         ))])),
-        Nucleus::Node(_) => Err(Error::Unsupported {
+        Nucleus::Node(_) | Nucleus::VCenter(_) => Err(Error::Unsupported {
             what: "a node in a script",
             at,
         }),

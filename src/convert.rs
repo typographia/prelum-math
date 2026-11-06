@@ -497,6 +497,23 @@ fn append_nucleus(
             list.push(node.clone());
             0
         }
+        // `make_vcenter` (tex.web:14455): the box keeps its height plus
+        // depth and is put back around the axis.
+        Nucleus::VCenter(node) => {
+            let node = match node {
+                Node::VList(v) => {
+                    let mut v = v.clone();
+                    let delta = v.dims.height + v.dims.depth;
+                    let axis = symbol_param(fonts, style.size(), AXIS_HEIGHT);
+                    v.dims.height = axis + delta / 2;
+                    v.dims.depth = delta - v.dims.height;
+                    Node::VList(v)
+                }
+                other => other.clone(),
+            };
+            list.push(node);
+            0
+        }
         Nucleus::List(items) => {
             list.push(Node::HList(mlist_to_hlist(items, style, fonts, params)));
             0
@@ -733,6 +750,7 @@ fn nucleus_box(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Param
         Nucleus::Char(ch) => clean_box(&Script::Char(*ch), style, fonts, params),
         Nucleus::List(items) => mlist_to_hlist(items, style, fonts, params),
         Nucleus::Node(node) => HList::packed(vec![node.clone()], Target::Natural),
+        Nucleus::VCenter(node) => HList::packed(vec![node.clone()], Target::Natural),
         Nucleus::Empty => HList::packed(Vec::new(), Target::Natural),
         // A fraction or a radical already lays out as one box.
         _ => {

@@ -248,7 +248,10 @@ fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
             // A `\big` is a fixed size, so it does not stretch.
             write_delimiter(out, *delimiter, Class::Open, false);
         }
-        Nucleus::Node(_) | Nucleus::Empty => out.push_str("<mrow></mrow>"),
+        Nucleus::Node(_) | Nucleus::VCenter(_) | Nucleus::Empty => {
+            // A box the interpreter built has no MathML shape of its own yet.
+            out.push_str("<mrow></mrow>");
+        }
     }
 }
 
