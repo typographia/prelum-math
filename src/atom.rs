@@ -81,9 +81,15 @@ pub enum Nucleus {
         /// The body the accent covers.
         body: Vec<Item>,
     },
-    /// Text in the formula: `\text{...}`, set in the text font rather than
-    /// in a math family.
-    Text(Vec<TextPiece>),
+    /// Text in the formula: `\text{...}`, set in a text font rather than
+    /// as math atoms.  `family` is the text font's slot: zero for `\text`,
+    /// six for `\textbf`, and so on.
+    Text {
+        /// The characters and spaces.
+        pieces: Vec<TextPiece>,
+        /// The family the pieces are set in.
+        family: u8,
+    },
     /// A fixed-size delimiter: `\big(`, `\Bigl[` and the rest of LaTeX's
     /// family.  The height is the empty box that sizes it.
     BigDelimiter {

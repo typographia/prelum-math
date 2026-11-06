@@ -807,7 +807,7 @@ impl Parser<'_> {
                 } else {
                     Limits::Normal
                 };
-                let mut item = self.text()?;
+                let mut item = self.text(0)?;
                 if let Item::Atom(atom) = &mut item {
                     atom.class = Class::Op;
                     atom.limits = limits;
@@ -913,9 +913,19 @@ impl Parser<'_> {
                     visible: false,
                 }),
             )))),
-            "text" | "mbox" => self.text().map(Some),
-            "textnormal" | "textrm" | "textbf" | "textit" => Err(Error::Unsupported {
-                what: "text in math",
+            // The text variants differ only in the family they set:
+            // `\textbf` is family six, `\texttt` seven, and so on, which
+            // is the same convention plain.tex's `\bf` and `\tt` use.
+            "text" | "mbox" | "textrm" | "textnormal" => self.text(0).map(Some),
+            "textbf" => self.text(6).map(Some),
+            "textit" => self.text(1).map(Some),
+            "textsf" => self.text(5).map(Some),
+            "texttt" => self.text(7).map(Some),
+            // The small caps and slanted faces need a text font table this
+            // crate does not have; they stay unsupported rather than being
+            // set in the wrong face.
+            "textup" | "textsl" | "textsc" | "textmd" | "emph" => Err(Error::Unsupported {
+                what: "a text font variant",
                 at,
             }),
             "overline" | "underline" => {
@@ -1377,7 +1387,7 @@ impl Parser<'_> {
     /// The pieces are characters, not a list, because text has no classes
     /// and no math spacing.  A run of spaces is one space, braces inside are
     /// grouping, and the usual escaped characters stand for themselves.
-    fn text(&mut self) -> Result<Item, Error> {
+    fn text(&mut self, family: u8) -> Result<Item, Error> {
         self.space();
         let at = self.at;
         if self.peek() != Some(b'{') {
@@ -1442,7 +1452,10 @@ impl Parser<'_> {
                 _ => pieces.push(TextPiece::Char(byte)),
             }
         }
-        Ok(Item::Atom(Atom::new(Class::Ord, Nucleus::Text(pieces))))
+        Ok(Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Text { pieces, family },
+        )))
     }
 }
 
@@ -1496,9 +1509,9 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
             Class::Inner,
             Nucleus::LeftRight(pair),
         ))])),
-        Nucleus::Text(pieces) => Ok(Script::List(vec![Item::Atom(Atom::new(
+        Nucleus::Text { pieces, family } => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Ord,
-            Nucleus::Text(pieces),
+            Nucleus::Text { pieces, family },
         ))])),
         Nucleus::Phantom(phantom) => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Ord,

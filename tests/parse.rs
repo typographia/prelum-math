@@ -248,9 +248,9 @@ fn a_class_command_in_a_script_is_an_error() {
 #[test]
 fn rule_success_an_unsupported_construct_is_an_error() {
     assert!(matches!(
-        Formula::parse(r"\textnormal{abc}"),
+        Formula::parse(r"\textup{abc}"),
         Err(Error::Unsupported {
-            what: "text in math",
+            what: "a text font variant",
             ..
         })
     ));
@@ -293,7 +293,7 @@ fn render_sets_the_formula_the_way_the_list_does() {
     assert_eq!(inline.list.len(), display.list.len());
 
     // A formula that does not parse does not set.
-    assert!(render(r"\textnormal{abc}", false, &fonts).is_err());
+    assert!(render(r"\textup{abc}", false, &fonts).is_err());
 }
 
 // ---------------------------------------------------------------- mclass
@@ -308,7 +308,7 @@ fn rule_success_an_operator_name_is_an_op_atom() {
         panic!("one atom");
     };
     assert_eq!(atom.class, Class::Op);
-    assert!(matches!(atom.nucleus, Nucleus::Text(_)));
+    assert!(matches!(atom.nucleus, Nucleus::Text { .. }));
     assert_eq!(atom.limits, prelum_math::Limits::Normal);
 
     // The starred form stacks its scripts like a limit.

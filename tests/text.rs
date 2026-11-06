@@ -44,6 +44,20 @@ fn text_box(nodes: &[Node]) -> &prelum_box::HList {
     }
 }
 
+fn family_of(tex: &str) -> u8 {
+    let items = Formula::parse(tex)
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    let Nucleus::Text { family, .. } = &atom.nucleus else {
+        panic!("the nucleus is text");
+    };
+    *family
+}
+
 fn pieces(tex: &str) -> Vec<TextPiece> {
     let items = Formula::parse(tex)
         .expect("the formula parses")
@@ -52,7 +66,7 @@ fn pieces(tex: &str) -> Vec<TextPiece> {
     let [Item::Atom(atom)] = items.as_slice() else {
         panic!("one atom");
     };
-    let Nucleus::Text(pieces) = &atom.nucleus else {
+    let Nucleus::Text { pieces, .. } = &atom.nucleus else {
         panic!("the nucleus is text");
     };
     pieces.clone()
@@ -147,9 +161,15 @@ fn rule_success_text_is_an_ordinary_atom() {
         panic!("one atom");
     };
     assert_eq!(atom.class, Class::Ord);
-    assert!(matches!(atom.nucleus, Nucleus::Text(_)));
+    assert!(matches!(atom.nucleus, Nucleus::Text { .. }));
     // A caller can build the same atom directly.
-    let direct = Atom::new(Class::Ord, Nucleus::Text(vec![TextPiece::Char(b'a')]));
+    let direct = Atom::new(
+        Class::Ord,
+        Nucleus::Text {
+            pieces: vec![TextPiece::Char(b'a')],
+            family: 0,
+        },
+    );
     assert_eq!(direct.class, Class::Ord);
 }
 
@@ -251,4 +271,16 @@ fn rule_failure_a_text_word_uses_the_fonts_ligature_program_1() {
     };
     assert_eq!(boxed.list.len(), 2);
     assert!(boxed.list.iter().all(|node| matches!(node, Node::Glyph(_))));
+}
+
+#[test]
+fn rule_success_a_text_variant_names_its_family() {
+    // The variants differ only in the family, the way plain.tex's `\bf` and
+    // `\tt` do: roman is zero, bold six, italic one, sans five, mono seven.
+    assert_eq!(family_of(r"\text{a}"), 0);
+    assert_eq!(family_of(r"\textrm{a}"), 0);
+    assert_eq!(family_of(r"\textbf{a}"), 6);
+    assert_eq!(family_of(r"\textit{a}"), 1);
+    assert_eq!(family_of(r"\textsf{a}"), 5);
+    assert_eq!(family_of(r"\texttt{a}"), 7);
 }

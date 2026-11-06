@@ -528,8 +528,8 @@ fn append_nucleus(
             list.extend(nodes);
             0
         }
-        Nucleus::Text(pieces) => {
-            list.push(make_text(pieces, style, fonts));
+        Nucleus::Text { pieces, family } => {
+            list.push(make_text(pieces, *family, style, fonts));
             0
         }
         Nucleus::Phantom(phantom) => {
@@ -1357,8 +1357,15 @@ fn make_phantom(
 /// italic correction after a character: text is a run of words, not a math
 /// list.  The program lives in `prelum-font-tfm`, shared with the
 /// interpreter and the hyphenation pass, so no text-mode crate is needed.
-fn make_text(pieces: &[TextPiece], style: Style, fonts: &impl MathFonts) -> Node {
-    let Some((id, tfm)) = fonts.text_font(style.size()) else {
+fn make_text(pieces: &[TextPiece], family: u8, style: Style, fonts: &impl MathFonts) -> Node {
+    // Family zero is the document's text face, which the caller may supply
+    // through `text_font`; a variant such as `\textbf` names a math family.
+    let font = if family == 0 {
+        fonts.text_font(style.size())
+    } else {
+        fonts.font(style.size(), family)
+    };
+    let Some((id, tfm)) = font else {
         return Node::HList(HList::packed(Vec::new(), Target::Natural));
     };
     let mut list = Vec::new();
