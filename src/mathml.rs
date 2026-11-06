@@ -70,6 +70,20 @@ fn write_item(out: &mut String, item: &Item, style: &mut Style) {
         }
         // Math glue is in mu, which is 1/18 of an em.
         Item::MuGlue(glue) => write_em_space(out, glue.width),
+        Item::Glue(glue) => {
+            let _ = write!(
+                out,
+                "<mspace width=\"{:.4}pt\"/>",
+                f64::from(glue.width) / 65536.0
+            );
+        }
+        Item::Leaders(leaders) => {
+            let _ = write!(
+                out,
+                "<mspace width=\"{:.4}pt\"/>",
+                f64::from(leaders.glue.width) / 65536.0
+            );
+        }
         Item::MuKern(kern) => write_em_space(out, *kern),
         Item::Kern(kern) => {
             let _ = write!(

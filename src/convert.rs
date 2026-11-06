@@ -131,7 +131,10 @@ fn mlist_to_hlist_measured(
     for item in items {
         if suppress_next {
             suppress_next = false;
-            if matches!(item, Item::MuGlue(_) | Item::MuKern(_) | Item::Kern(_)) {
+            if matches!(
+                item,
+                Item::MuGlue(_) | Item::MuKern(_) | Item::Kern(_) | Item::Glue(_)
+            ) {
                 continue;
             }
         }
@@ -179,6 +182,8 @@ fn mlist_to_hlist_measured(
             // Anything that is not an atom is copied through and does not
             // change the class of the previous atom (tex.web:14950).
             Item::MuGlue(glue) => list.push(Node::Glue(math_glue(*glue, cur_mu(style, fonts)))),
+            Item::Glue(glue) => list.push(Node::Glue(*glue)),
+            Item::Leaders(leaders) => list.push(Node::Leaders(leaders.clone())),
             Item::MuKern(kern) => list.push(Node::Kern(mu_mult(*kern, cur_mu(style, fonts)))),
             Item::Kern(kern) => list.push(Node::Kern(*kern)),
             Item::NonScript => {

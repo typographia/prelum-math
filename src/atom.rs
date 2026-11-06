@@ -442,6 +442,10 @@ pub enum Item {
     },
     /// Glue in math units.
     MuGlue(Glue),
+    /// Glue in scaled points: what `\hskip` and `\hfil` put in an mlist.
+    Glue(Glue),
+    /// Leaders in an mlist: glue that `\leaders` fills with copies of a box.
+    Leaders(Box<prelum_box::Leaders>),
     /// A kern in math units.
     MuKern(Scaled),
     /// A kern in scaled points.
