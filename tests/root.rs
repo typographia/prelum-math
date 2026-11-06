@@ -152,11 +152,11 @@ fn rule_success_a_root_index_is_set_at_script_script() {
 
 #[test]
 fn rule_success_the_index_is_raised_by_three_fifths() {
-    // The radical is 1,236,480 high and 238,080 deep, so the index rises by
-    // three fifths of 998,400.
+    // The radical is 1,246,720 high and 238,080 deep, so the index rises by
+    // three fifths of 1,008,640.
     let boxed = indexed(&set(r"\sqrt[3]{a}", Style::Text));
     let (index, _) = children(&boxed);
-    assert_eq!(index.shift, -599_040);
+    assert_eq!(index.shift, -605_184);
 }
 
 #[test]

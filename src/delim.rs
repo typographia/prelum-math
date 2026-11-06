@@ -47,9 +47,10 @@ impl Default for Delimiter {
 }
 
 /// The radical sign: `\radical"270370`, which is what plain TeX's `\sqrt`
-/// expands to.  The small variant is the extension font's character 0x70,
-/// the large one the symbol font's.
-pub const RADICAL: Delimiter = Delimiter::new(MathChar::new(3, 0x70), MathChar::new(2, 0x70));
+/// expands to.  The small variant is the symbol font's character 0x70 (cmsy10
+/// in plain), the large one the extension font's (cmex10), as the 27-bit
+/// code's two families say.
+pub const RADICAL: Delimiter = Delimiter::new(MathChar::new(2, 0x70), MathChar::new(3, 0x70));
 
 /// `var_delimiter` (tex.web:13906): a box holding the smallest variant of
 /// `delimiter` whose height plus depth is at least `height`.

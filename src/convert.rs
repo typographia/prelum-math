@@ -953,7 +953,7 @@ fn make_fraction(
         // No line: the halves must clear each other by seven rule
         // thicknesses in display style and three otherwise.
         let clearance = if display { 7 * rule } else { 3 * rule };
-        let delta = (clearance - ((shift_up - x.dims.depth) - (z.dims.height - shift_down))) / 2;
+        let delta = half(clearance - ((shift_up - x.dims.depth) - (z.dims.height - shift_down)));
         if delta > 0 {
             shift_up += delta;
             shift_down += delta;
@@ -962,7 +962,7 @@ fn make_fraction(
         // A line of thickness t: the clearance depends on t, and the halves
         // sit half a thickness away from the axis (tex.web:14627).
         let clearance = if display { 3 * thickness } else { thickness };
-        let delta = thickness / 2;
+        let delta = half(thickness);
         let above = clearance - ((shift_up - x.dims.depth) - (axis + delta));
         let below = clearance - ((axis - delta) - (z.dims.height - shift_down));
         if above > 0 {
@@ -980,8 +980,8 @@ fn make_fraction(
         let gap = (shift_up - x.dims.depth) - (z.dims.height - shift_down);
         vec![Node::HList(x), Node::Kern(gap), Node::HList(z)]
     } else {
-        let above = (shift_up - x.dims.depth) - (axis + thickness / 2);
-        let below = (axis - thickness / 2) - (z.dims.height - shift_down);
+        let above = (shift_up - x.dims.depth) - (axis + half(thickness));
+        let below = (axis - half(thickness)) - (z.dims.height - shift_down);
         vec![
             Node::HList(x),
             Node::Kern(above),
@@ -1025,10 +1025,12 @@ fn make_radical(
     let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
     let mut x = clean_box_items(&radical.body, style.cramped(), fonts, params);
     let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
+    // `make_radical` (tex.web:14476): a display gets a quarter of the
+    // x-height above the rule, the smaller styles a quarter of the rule.
     let mut clearance = if style.code() < Style::Text.code() {
-        rule + (x_height * 4).abs() / 4
+        rule + x_height.abs() / 4
     } else {
-        rule * 3 / 4
+        rule + rule.abs() / 4
     };
     let mut sign = crate::delim::var_delimiter(
         crate::delim::RADICAL,
@@ -1039,7 +1041,8 @@ fn make_radical(
     );
     let delta = sign.dims.depth - (x.dims.height + x.dims.depth + clearance);
     if delta > 0 {
-        clearance += delta / 2;
+        // `half(delta)` is `(delta+1) div 2` (tex.web:14489).
+        clearance += (delta + 1) / 2;
     }
     sign.shift = -(x.dims.height + clearance);
     let over = overbar(&mut x, clearance, sign.dims.height);
@@ -1849,6 +1852,11 @@ pub(crate) fn extension_param(fonts: &impl MathFonts, size: Size, index: usize) 
         .font(size, 3)
         .and_then(|(_, tfm)| tfm.param(index))
         .unwrap_or(0)
+}
+
+/// `half` (tex.web:14489): `(x+1) div 2`, with TeX's floor division.
+fn half(x: Scaled) -> Scaled {
+    (x + 1).div_euclid(2)
 }
 
 /// `cur_mu` (tex.web:13864): one math unit, in scaled points.
