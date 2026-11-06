@@ -10,6 +10,16 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Full text mode: paragraphs inside a formula, broken into lines.  Optional
+# because a renderer that only sets `\text{...}` needs one unbreakable line,
+# and that needs no line breaker.  Even this feature does not need
+# `prelum-expand`: the eqtb, the token stream and macro expansion belong to
+# the caller; `prelum-par` is the whole extra dependency.
+text-mode = ["dep:prelum-par"]
+
 [dependencies]
 prelum-box = { path = "../prelum-box" }
 prelum-font-tfm = { path = "../prelum-font-tfm" }
+prelum-par = { path = "../prelum-par", optional = true }

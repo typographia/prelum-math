@@ -37,6 +37,8 @@ pub mod fonts;
 pub mod parse;
 pub mod style;
 mod symbols;
+#[cfg(feature = "text-mode")]
+pub mod text;
 
 pub use atom::{
     Atom, Bar, BoxKind, Class, Fraction, Item, LeftRight, Limits, MathBox, MathChar, Nucleus,
