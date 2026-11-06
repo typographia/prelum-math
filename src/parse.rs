@@ -796,6 +796,45 @@ impl Parser<'_> {
             "frac" => self.fraction(Bar::Default, None).map(Some),
             "dfrac" => self.fraction(Bar::Default, Some(Style::Display)).map(Some),
             "tfrac" => self.fraction(Bar::Default, Some(Style::Text)).map(Some),
+            "operatorname" => {
+                // `\operatorname{sin}` is an op whose body is text;
+                // `\operatorname*` stacks its scripts like a limit
+                // (KaTeX's `\operatornamewithlimits`).
+                self.space();
+                let limits = if self.peek() == Some(b'*') {
+                    self.at += 1;
+                    Limits::Always
+                } else {
+                    Limits::Normal
+                };
+                let mut item = self.text()?;
+                if let Item::Atom(atom) = &mut item {
+                    atom.class = Class::Op;
+                    atom.limits = limits;
+                }
+                Ok(Some(item))
+            }
+            "overset" | "underset" | "stackrel" => {
+                // KaTeX and LaTeX define these on top of `\mathop`:
+                // `\overset{a}{b}` is `\mathop{b}\limits^{a}` and
+                // `\stackrel{a}{b}` is `\mathrel{b}^{a}`.
+                let top = self.fraction_field("the top")?;
+                let base = self.fraction_field("the base")?;
+                let (class, limits, over) = match name {
+                    "underset" => (Class::Op, Limits::Always, false),
+                    "stackrel" => (Class::Rel, Limits::Never, true),
+                    _ => (Class::Op, Limits::Always, true),
+                };
+                let mut atom = Atom::new(class, Nucleus::List(base));
+                atom.limits = limits;
+                let field = Some(Script::List(top));
+                if over {
+                    atom.sup = field;
+                } else {
+                    atom.sub = field;
+                }
+                Ok(Some(Item::Atom(atom)))
+            }
             "binom" => self.binomial().map(Some),
             "genfrac" => self.genfrac().map(Some),
             // These are infix: the list loop has already handled them.

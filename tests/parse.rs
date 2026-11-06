@@ -295,3 +295,72 @@ fn render_sets_the_formula_the_way_the_list_does() {
     // A formula that does not parse does not set.
     assert!(render(r"\textnormal{abc}", false, &fonts).is_err());
 }
+
+// ---------------------------------------------------------------- mclass
+
+#[test]
+fn rule_success_an_operator_name_is_an_op_atom() {
+    let items = Formula::parse(r"\operatorname{sin}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    assert_eq!(atom.class, Class::Op);
+    assert!(matches!(atom.nucleus, Nucleus::Text(_)));
+    assert_eq!(atom.limits, prelum_math::Limits::Normal);
+
+    // The starred form stacks its scripts like a limit.
+    let items = Formula::parse(r"\operatorname*{lim}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    assert_eq!(atom.limits, prelum_math::Limits::Always);
+}
+
+#[test]
+fn rule_success_an_overset_puts_its_top_above_the_base() {
+    let items = Formula::parse(r"\overset{a}{b}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    assert_eq!(atom.class, Class::Op);
+    assert_eq!(atom.limits, prelum_math::Limits::Always);
+    assert!(matches!(atom.sup, Some(Script::List(_))));
+    assert!(atom.sub.is_none());
+}
+
+#[test]
+fn rule_success_an_underset_puts_its_top_below_the_base() {
+    let items = Formula::parse(r"\underset{a}{b}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    assert!(!atom.has_scripts() || atom.sub.is_some());
+    assert!(matches!(atom.sub, Some(Script::List(_))));
+    assert!(atom.sup.is_none());
+}
+
+#[test]
+fn rule_success_a_stackrel_is_a_relation() {
+    let items = Formula::parse(r"\stackrel{a}{=}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    assert_eq!(atom.class, Class::Rel);
+    assert_eq!(atom.limits, prelum_math::Limits::Never);
+    assert!(matches!(atom.sup, Some(Script::List(_))));
+}
