@@ -99,6 +99,12 @@ fn mlist_to_hlist_measured(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> (HList, Scaled, Scaled) {
+    // A ligature can merge two atoms or put one between them, so the list is
+    // rewritten before anything is measured or placed (tex.web:14759).
+    let mut items = items.to_vec();
+    ligate(&mut items, style, fonts);
+    let items = items.as_slice();
+
     let classes = effective_classes(items);
     let mut list = Vec::new();
     let mut previous: Option<Class> = None;
@@ -154,8 +160,178 @@ fn mlist_to_hlist_measured(
     (HList::packed(list, Target::Natural), max_h, max_d)
 }
 
-/// The class each atom ends up with after the first pass.
+/// `make_ord` for every ordinary atom of the list (tex.web:14759).
 ///
+/// Two adjacent characters of one family can become a ligature or take a
+/// kern, which the font's ligature program decides.  The rewrite happens
+/// before anything is measured, because a ligature merges two atoms into
+/// one or puts a third between them, and the spacing table must see the
+/// list that results.
+fn ligate(items: &mut Vec<Item>, style: Style, fonts: &impl MathFonts) {
+    let mut style = style;
+    let mut classes = effective_classes(items);
+    let mut at = 0;
+    let mut atom = 0;
+    // A program that maps a character to itself asks for the pair to be
+    // looked at again for ever; TeX allows an interrupt there, this stops.
+    let mut guard = 0;
+    while at < items.len() {
+        guard += 1;
+        if guard > 4096 {
+            return;
+        }
+        match &items[at] {
+            Item::Style(new_style) => {
+                style = *new_style;
+                at += 1;
+            }
+            Item::Atom(_) if classes.get(atom) == Some(&Class::Ord) => {
+                if make_ord(items, at, style, fonts) {
+                    classes = effective_classes(items);
+                    atom = items[..at]
+                        .iter()
+                        .filter(|item| matches!(item, Item::Atom(_)))
+                        .count();
+                    continue;
+                }
+                at += 1;
+                atom += 1;
+            }
+            Item::Atom(_) => {
+                at += 1;
+                atom += 1;
+            }
+            _ => at += 1,
+        }
+    }
+}
+
+/// `make_ord` (tex.web:14759): one ligature or kern between the atom at `at`
+/// and the one after it.
+///
+/// The font's ligature program is a byte code: the first byte says how many
+/// entries to skip, the second names the character the entry applies to, and
+/// the last two are either a kern index or a ligature operation.  Returns
+/// true when the instruction asks for the pair to be looked at again.
+fn make_ord(items: &mut Vec<Item>, at: usize, style: Style, fonts: &impl MathFonts) -> bool {
+    let (family, q_code) = match items.get(at) {
+        Some(Item::Atom(atom)) if atom.sub.is_none() && atom.sup.is_none() => match atom.nucleus {
+            Nucleus::Char(ch) => (ch.family, ch.ch),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    // The second atom must be one of the six ordinary kinds, and its nucleus
+    // a character of the same family (tex.web:14767).
+    let (p_family, p_code, p_class) = match items.get(at + 1) {
+        Some(Item::Atom(atom)) => match atom.nucleus {
+            Nucleus::Char(ch) => (ch.family, ch.ch, atom.class),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    if p_family != family
+        || !matches!(
+            p_class,
+            Class::Ord
+                | Class::Op
+                | Class::Bin
+                | Class::Rel
+                | Class::Open
+                | Class::Close
+                | Class::Punct
+        )
+    {
+        return false;
+    }
+    let Ok(q_code) = u16::try_from(q_code) else {
+        return false;
+    };
+    let Ok(p_code) = u8::try_from(p_code) else {
+        return false;
+    };
+    let Some((_, tfm)) = fonts.font(style.size(), family) else {
+        return false;
+    };
+    let Some(info) = tfm.char_info(q_code) else {
+        return false;
+    };
+    if info.tag != Tag::Ligature {
+        return false;
+    }
+    let Some(mut a) = tfm.lig_kern_start(q_code) else {
+        return false;
+    };
+    let mut instruction = match tfm.lig_kern().get(a) {
+        Some(instruction) => *instruction,
+        None => return false,
+    };
+    // A program longer than 256 entries starts with a restart instruction
+    // that gives the address of the real first entry (tex.web:10873).
+    if instruction.0[0] > 128 {
+        a = usize::from(instruction.0[2]) * 256 + usize::from(instruction.0[3]);
+        instruction = match tfm.lig_kern().get(a) {
+            Some(instruction) => *instruction,
+            None => return false,
+        };
+    }
+    for _ in 0..=tfm.lig_kern().len() {
+        let skip = instruction.0[0];
+        if instruction.next() == p_code && skip <= 128 {
+            if instruction.is_kern() {
+                let value = tfm.kern(usize::from(instruction.remainder())).unwrap_or(0);
+                items.insert(at + 1, Item::Kern(value));
+                return false;
+            }
+            let op = instruction.0[2];
+            let code = u32::from(instruction.0[3]);
+            match op {
+                1 | 5 => set_char(items, at, family, code),
+                2 | 6 => set_char(items, at + 1, family, code),
+                3 | 7 | 11 => {
+                    let new = Atom::new(Class::Ord, Nucleus::Char(MathChar::new(family, code)));
+                    items.insert(at + 1, Item::Atom(new));
+                }
+                _ => {
+                    // The two atoms become one: the first takes the
+                    // character and the scripts of the second, which leaves
+                    // the list (tex.web:14778).
+                    let Some(Item::Atom(p)) = items.get(at + 1).cloned() else {
+                        return false;
+                    };
+                    let Some(Item::Atom(q)) = items.get_mut(at) else {
+                        return false;
+                    };
+                    q.nucleus = Nucleus::Char(MathChar::new(family, code));
+                    q.sub = p.sub;
+                    q.sup = p.sup;
+                    items.remove(at + 1);
+                }
+            }
+            return op <= 3;
+        }
+        // A skip of 128 stops the program; a restart instruction only counts
+        // as the first entry.
+        if skip >= 128 {
+            return false;
+        }
+        a += usize::from(skip) + 1;
+        instruction = match tfm.lig_kern().get(a) {
+            Some(instruction) => *instruction,
+            None => return false,
+        };
+    }
+    false
+}
+
+/// Give the atom at `at` a new character code.
+fn set_char(items: &mut [Item], at: usize, family: u8, code: u32) {
+    if let Some(Item::Atom(atom)) = items.get_mut(at) {
+        atom.nucleus = Nucleus::Char(MathChar::new(family, code));
+    }
+}
+
+/// The class each atom ends up with after the first pass.
 /// Two rewrites: a binary operator that cannot stand where it is becomes
 /// ordinary (tex.web:14357), and one that is followed by a relation, a
 /// closing delimiter or punctuation becomes ordinary too (tex.web:14374).
