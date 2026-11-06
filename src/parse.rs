@@ -220,6 +220,8 @@ enum Terminator {
     Bracket,
     /// The `\of` that closes a `\root`'s index.
     Of,
+    /// A `\\` that ends one line of a `\substack`, or its closing brace.
+    Row,
 }
 
 impl Parser<'_> {
@@ -244,6 +246,10 @@ impl Parser<'_> {
                         what: "\\root",
                         at: self.at,
                     }),
+                    Terminator::Row => Err(Error::Unclosed {
+                        what: "\\substack",
+                        at: self.at,
+                    }),
                 };
             };
             if terminator == Terminator::Brace && byte == b'}' {
@@ -263,6 +269,12 @@ impl Parser<'_> {
                 self.family = family;
                 return Ok(items);
             }
+            if terminator == Terminator::Row && self.at_double_backslash() {
+                // `\\` ends one line of a `\substack`.
+                self.at += 2;
+                self.family = family;
+                return Ok(items);
+            }
             if terminator == Terminator::Of && self.at_command("of") {
                 // `\of` belongs to `\root`; the caller consumes it.
                 self.family = family;
@@ -275,7 +287,14 @@ impl Parser<'_> {
                     items.push(Item::Atom(Atom::new(Class::Ord, Nucleus::List(inner))));
                     self.scripts(&mut items)?;
                 }
-                b'}' => return Err(Error::Unbalanced { at: self.at }),
+                b'}' => {
+                    if terminator == Terminator::Row {
+                        self.at += 1;
+                        self.family = family;
+                        return Ok(items);
+                    }
+                    return Err(Error::Unbalanced { at: self.at });
+                }
                 // A script with nothing in front of it gets a dummy atom, as
                 // `{}^2` does (tex.web:22197).
                 b'^' | b'_' => {
@@ -353,6 +372,11 @@ impl Parser<'_> {
 
     fn peek(&self) -> Option<u8> {
         self.source.get(self.at).copied()
+    }
+
+    /// Whether the cursor is at a `\\` pair.
+    fn at_double_backslash(&self) -> bool {
+        self.peek() == Some(b'\\') && self.source.get(self.at + 1) == Some(&b'\\')
     }
 
     /// Whether the cursor is at the control word `name`, and not at a longer
@@ -835,6 +859,7 @@ impl Parser<'_> {
                 }
                 Ok(Some(Item::Atom(atom)))
             }
+            "substack" => self.substack().map(Some),
             "binom" => self.binomial().map(Some),
             "genfrac" => self.genfrac().map(Some),
             // These are infix: the list loop has already handled them.
@@ -1381,6 +1406,31 @@ impl Parser<'_> {
         )))
     }
 
+    /// `\substack{a\\b}`: the lines between the braces, split at `\\`
+    /// (amsmath's `subarray`; KaTeX and ratex expand `\substack` to it).
+    fn substack(&mut self) -> Result<Item, Error> {
+        self.space();
+        let at = self.at;
+        if self.peek() != Some(b'{') {
+            return Err(Error::MissingArgument {
+                what: "the body of \\substack",
+                at,
+            });
+        }
+        self.at += 1;
+        let mut lines = Vec::new();
+        loop {
+            let line = self.list(Terminator::Row)?;
+            lines.push(line);
+            // The list stopped at `}` or at `\\`; the byte just consumed
+            // says which.
+            if self.source.get(self.at.wrapping_sub(1)) == Some(&b'}') {
+                break;
+            }
+        }
+        Ok(Item::Atom(Atom::new(Class::Ord, Nucleus::Stack(lines))))
+    }
+
     /// `\text{...}`: the raw characters between the braces, with spaces
     /// kept and nothing read as math.
     ///
@@ -1508,6 +1558,10 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
         Nucleus::LeftRight(pair) => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Inner,
             Nucleus::LeftRight(pair),
+        ))])),
+        Nucleus::Stack(lines) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::Stack(lines),
         ))])),
         Nucleus::Text { pieces, family } => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Ord,

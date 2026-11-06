@@ -364,3 +364,54 @@ fn rule_success_a_stackrel_is_a_relation() {
     assert_eq!(atom.limits, prelum_math::Limits::Never);
     assert!(matches!(atom.sup, Some(Script::List(_))));
 }
+
+// ---------------------------------------------------------------- substack
+
+#[test]
+fn rule_success_a_substack_splits_its_lines() {
+    let items = Formula::parse(r"\substack{a\\b}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    let Nucleus::Stack(lines) = &atom.nucleus else {
+        panic!("the nucleus is a stack");
+    };
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].len(), 1);
+    assert_eq!(lines[1].len(), 1);
+
+    // An empty line is a line of its own.
+    let items = Formula::parse(r"\substack{a\\ \\b}")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let [Item::Atom(atom)] = items.as_slice() else {
+        panic!("one atom");
+    };
+    let Nucleus::Stack(lines) = &atom.nucleus else {
+        panic!("the nucleus is a stack");
+    };
+    assert_eq!(lines.len(), 3);
+}
+
+#[test]
+fn rule_success_a_line_break_outside_a_substack_is_an_error() {
+    // `\\` only means a line break inside `\substack`; elsewhere it is the
+    // line-break command the parser has always refused.
+    assert!(matches!(
+        Formula::parse(r"a\\b"),
+        Err(Error::Unsupported {
+            what: "line break",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn rule_failure_a_line_break_outside_a_substack_is_an_error_1() {
+    // Inside `\substack` the same pair is a row break, not an error.
+    assert!(Formula::parse(r"\substack{a\\b}").is_ok());
+}

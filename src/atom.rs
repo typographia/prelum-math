@@ -81,6 +81,10 @@ pub enum Nucleus {
         /// The body the accent covers.
         body: Vec<Item>,
     },
+    /// `\substack{a\\b}`: several lines set one above another, each at
+    /// script size and centered (amsmath's `subarray`, which is what KaTeX
+    /// and ratex expand `\substack` to).
+    Stack(Vec<Vec<Item>>),
     /// Text in the formula: `\text{...}`, set in a text font rather than
     /// as math atoms.  `family` is the text font's slot: zero for `\text`,
     /// six for `\textbf`, and so on.

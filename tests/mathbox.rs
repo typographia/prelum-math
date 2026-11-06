@@ -237,3 +237,15 @@ fn rule_failure_a_vcenter_centers_its_box_on_the_axis_1() {
     assert_eq!((boxed.dims.height - boxed.dims.depth) / 2, 245_760);
     assert_ne!((boxed.dims.height - boxed.dims.depth) / 2, 163_840);
 }
+
+#[test]
+fn a_substack_is_one_vertical_list() {
+    let nodes = set(r"\substack{a\\a}");
+    let Node::VList(v) = first(&nodes) else {
+        panic!("a stack is a vertical list");
+    };
+    // Two lines and the kern between them.
+    assert_eq!(v.list.len(), 3);
+    assert!(matches!(v.list.first(), Some(Node::HList(_))));
+    assert!(matches!(v.list.get(1), Some(Node::Kern(_))));
+}

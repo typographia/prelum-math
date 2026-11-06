@@ -528,6 +528,10 @@ fn append_nucleus(
             list.extend(nodes);
             0
         }
+        Nucleus::Stack(lines) => {
+            list.push(make_stack(lines, style, fonts, params));
+            0
+        }
         Nucleus::Text { pieces, family } => {
             list.push(make_text(pieces, *family, style, fonts));
             0
@@ -1322,6 +1326,43 @@ fn make_big_delimiter(
     body.dims.height = height;
     let list = vec![Node::HList(boxed), Node::HList(body)];
     Node::HList(HList::packed(list, Target::Natural))
+}
+
+/// `\substack`: the lines set at script size, centered, one above another.
+///
+/// amsmath's `subarray` is the model: `arraystretch` is 0.5, so the
+/// baseline distance is six tenths of an em and the least gap a tenth,
+/// which is what KaTeX and ratex use.
+fn make_stack(
+    lines: &[Vec<Item>],
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Node {
+    let em = symbol_param(fonts, style.size(), 6);
+    let baselineskip = em * 6 / 10;
+    let lineskip = em / 10;
+    let mut boxes: Vec<HList> = lines
+        .iter()
+        .map(|line| mlist_to_hlist(line, Style::Script, fonts, params))
+        .collect();
+    let width = boxes
+        .iter()
+        .map(|boxed| boxed.dims.width)
+        .max()
+        .unwrap_or(0);
+    let mut list = Vec::new();
+    let mut previous_depth = 0;
+    for (index, boxed) in boxes.drain(..).enumerate() {
+        let boxed = rebox(boxed, width);
+        if index > 0 {
+            let gap = (baselineskip - previous_depth - boxed.dims.height).max(lineskip);
+            list.push(Node::Kern(gap));
+        }
+        previous_depth = boxed.dims.depth;
+        list.push(Node::HList(boxed));
+    }
+    Node::VList(VList::packed(list, Target::Natural, MAX_DIMEN))
 }
 
 /// `\phantom` and friends (plain.tex:1024): a box whose dimensions come
