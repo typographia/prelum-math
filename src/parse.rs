@@ -788,6 +788,9 @@ impl Parser<'_> {
                 let delimiter = self.delimiter("a delimiter after \\middle")?;
                 Ok(Some(Item::Middle(delimiter)))
             }
+            name @ ("big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "bigm" | "Bigl"
+            | "Bigr" | "Bigm" | "biggl" | "biggr" | "biggm" | "Biggl" | "Biggr"
+            | "Biggm") => self.big(name).map(Some),
             "phantom" | "hphantom" | "vphantom" | "smash" => self.phantom(name).map(Some),
             // `\mathstrut` is `\vphantom(` (plain.tex:1034).
             "mathstrut" => Ok(Some(Item::Atom(Atom::new(
@@ -1148,6 +1151,32 @@ impl Parser<'_> {
         Ok(None)
     }
 
+    /// LaTeX's `\big` family: a delimiter around an empty box of a fixed
+    /// height, with the `l`/`r`/`m` suffix choosing the atom's class.
+    fn big(&mut self, name: &str) -> Result<Item, Error> {
+        let (size, class) = if let Some(base) = name.strip_suffix('l') {
+            (base, Class::Open)
+        } else if let Some(base) = name.strip_suffix('r') {
+            (base, Class::Close)
+        } else if let Some(base) = name.strip_suffix('m') {
+            (base, Class::Rel)
+        } else {
+            (name, Class::Ord)
+        };
+        let height = match size {
+            "big" => 557_056,    // 8.5pt
+            "Big" => 753_664,    // 11.5pt
+            "bigg" => 950_272,   // 14.5pt
+            "Bigg" => 1_146_880, // 17.5pt
+            _ => unreachable!("the match above lists the sizes"),
+        };
+        let delimiter = self.delimiter("a delimiter after a size command")?;
+        Ok(Item::Atom(Atom::new(
+            class,
+            Nucleus::BigDelimiter { delimiter, height },
+        )))
+    }
+
     /// `\phantom{...}` and friends: a box whose dimensions come from the
     /// body but whose contents are dropped (\smash keeps them).
     fn phantom(&mut self, name: &str) -> Result<Item, Error> {
@@ -1302,6 +1331,9 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
             Class::Ord,
             Nucleus::Phantom(phantom),
         ))])),
+        Nucleus::BigDelimiter { delimiter, height } => Ok(Script::List(vec![Item::Atom(
+            Atom::new(Class::Ord, Nucleus::BigDelimiter { delimiter, height }),
+        )])),
         Nucleus::Node(_) => Err(Error::Unsupported {
             what: "a node in a script",
             at,

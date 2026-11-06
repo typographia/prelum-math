@@ -84,6 +84,14 @@ pub enum Nucleus {
     /// Text in the formula: `\text{...}`, set in the text font rather than
     /// in a math family.
     Text(Vec<TextPiece>),
+    /// A fixed-size delimiter: `\big(`, `\Bigl[` and the rest of LaTeX's
+    /// family.  The height is the empty box that sizes it.
+    BigDelimiter {
+        /// The delimiter to draw.
+        delimiter: Delimiter,
+        /// The height of the empty box that sizes it, in scaled points.
+        height: Scaled,
+    },
     /// A box whose dimensions come from its body but whose contents may be
     /// dropped: `\phantom`, `\hphantom`, `\vphantom` and `\smash`.
     Phantom(Phantom),

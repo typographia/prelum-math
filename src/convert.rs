@@ -476,6 +476,10 @@ fn append_nucleus(
             list.push(make_phantom(phantom, style, fonts, params));
             0
         }
+        Nucleus::BigDelimiter { delimiter, height } => {
+            list.push(make_big_delimiter(*delimiter, *height, fonts, params));
+            0
+        }
         Nucleus::Char(ch) => {
             let Some((id, tfm)) = fonts.font(style.size(), ch.family) else {
                 return 0;
@@ -1200,6 +1204,26 @@ fn bare_char(body: &[Item]) -> Option<MathChar> {
         },
         _ => None,
     }
+}
+
+/// A `\big`-family delimiter: a `\left` with an empty body of a fixed
+/// height, and a `\right.` whose null space LaTeX sets to zero.
+///
+/// The inner `$...$` starts in text style whatever the outer style, so the
+/// size does not follow a superscript (verified against LaTeX).
+fn make_big_delimiter(
+    delimiter: Delimiter,
+    height: Scaled,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Node {
+    let style = Style::Text;
+    let delta = delimiter_delta(height, 0, style, fonts, params);
+    let boxed = var_delimiter(delimiter, style, delta, fonts, params);
+    let mut body = HList::packed(Vec::new(), Target::Natural);
+    body.dims.height = height;
+    let list = vec![Node::HList(boxed), Node::HList(body)];
+    Node::HList(HList::packed(list, Target::Natural))
 }
 
 /// `\phantom` and friends (plain.tex:1024): a box whose dimensions come
