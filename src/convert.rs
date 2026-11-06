@@ -1771,11 +1771,34 @@ fn rebox(mut boxed: HList, width: Scaled) -> HList {
     if boxed.dims.width == width {
         return boxed;
     }
+    // `rebox` (tex.web:14072): the narrower half is centered under the bar by
+    // putting `\hss` glue on both sides and packing to the common width.
+    if boxed.list.is_empty() {
+        boxed.dims.width = width;
+        return boxed;
+    }
     let dims = boxed.dims;
-    boxed = HList::packed(boxed.list, Target::To(width));
+    let mut list = Vec::with_capacity(boxed.list.len() + 2);
+    list.push(Node::glue(hss_glue()));
+    list.extend(boxed.list);
+    list.push(Node::glue(hss_glue()));
+    boxed = HList::packed(list, Target::To(width));
     boxed.dims.height = dims.height;
     boxed.dims.depth = dims.depth;
     boxed
+}
+
+/// `\hss`: glue with no natural width and one point of stretch and shrink
+/// at the first order of infinity.
+fn hss_glue() -> Glue {
+    Glue {
+        width: 0,
+        stretch: 65_536,
+        shrink: 65_536,
+        stretch_order: Order::Fil,
+        shrink_order: Order::Fil,
+        name: None,
+    }
 }
 
 /// `clean_box` for a list, which is what a fraction's halves are.
