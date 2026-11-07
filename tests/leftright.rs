@@ -94,13 +94,17 @@ fn set(list: &[Item], style: Style) -> Vec<Node> {
     mlist_to_hlist(list, style, &families(&tfm), &Parameters::PLAIN).list
 }
 
-/// The three boxes of a pair: the left delimiter, the body and the right
-/// delimiter.
-fn pair_of(boxed: &HList) -> (&HList, &HList, &HList) {
-    let [Node::HList(left), Node::HList(body), Node::HList(right)] = boxed.list.as_slice() else {
-        panic!("a pair is three boxes");
+/// The parts of a pair: the left delimiter, the body's nodes and the right
+/// delimiter.  The delimiters and the body are siblings in one hlist, as in
+/// TeX; the body is not a box of its own.
+fn pair_of(boxed: &HList) -> (&HList, &[Node], &HList) {
+    let Some(Node::HList(left)) = boxed.list.first() else {
+        panic!("the left delimiter is a box");
     };
-    (left, body, right)
+    let Some(Node::HList(right)) = boxed.list.last() else {
+        panic!("the right delimiter is a box");
+    };
+    (left, &boxed.list[1..boxed.list.len() - 1], right)
 }
 
 /// The `\left...\right` atom a formula holds.
@@ -205,7 +209,7 @@ fn rule_success_the_body_is_set_in_the_style_of_the_pair() {
         panic!("the pair is a box");
     };
     let (_, body, _) = pair_of(pair);
-    let Some(Node::Glyph(glyph)) = body.list.first() else {
+    let Some(Node::Glyph(glyph)) = body.first() else {
         panic!("the body is a glyph");
     };
     assert_eq!(glyph.font, 8);

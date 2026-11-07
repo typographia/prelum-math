@@ -2,7 +2,7 @@
 //!
 //! Test names follow the obligations in spec/mathmiddle.allium.
 
-use prelum_box::{HList, Node};
+use prelum_box::{HList, Node, Target};
 use prelum_font_tfm::Tfm;
 use prelum_math::{
     mlist_to_hlist, Delimiter, Families, Formula, Item, MathChar, Nucleus, Parameters, Size, Style,
@@ -86,10 +86,16 @@ fn parts(tex: &str) -> (HList, HList, HList) {
     let Some(Node::HList(pair)) = nodes.last() else {
         panic!("the pair is a box");
     };
-    let [Node::HList(left), Node::HList(body), Node::HList(right)] = pair.list.as_slice() else {
-        panic!("a pair is three boxes");
+    let Some(Node::HList(left)) = pair.list.first() else {
+        panic!("the left delimiter is a box");
     };
-    (left.clone(), body.clone(), right.clone())
+    let Some(Node::HList(right)) = pair.list.last() else {
+        panic!("the right delimiter is a box");
+    };
+    // The body is spliced between the delimiters; pack it back into a box
+    // for the tests that read its nodes by index.
+    let body = HList::packed(pair.list[1..pair.list.len() - 1].to_vec(), Target::Natural);
+    (left.clone(), body, right.clone())
 }
 
 /// The middle delimiter's box inside the body.

@@ -1086,7 +1086,13 @@ fn make_left_right(
 
     let left = var_delimiter(pair.left, style, delta, fonts, params);
     let right = var_delimiter(pair.right, style, delta, fonts, params);
-    let list = vec![Node::HList(left), Node::HList(body), Node::HList(right)];
+    // TeX puts the delimiters and the body's nodes in the same hlist
+    // (left_noad/right_noad are noads, not a box around a subformula), so
+    // the body is spliced here rather than nested one level down.
+    let mut list = Vec::with_capacity(body.list.len() + 2);
+    list.push(Node::HList(left));
+    list.extend(body.list);
+    list.push(Node::HList(right));
     Node::HList(HList::packed(list, Target::Natural))
 }
 
