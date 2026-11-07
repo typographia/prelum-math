@@ -458,4 +458,9 @@ pub enum Item {
     Middle(Delimiter),
     /// A penalty.
     Penalty(i32),
+    /// A rule node standing directly in the mlist: `mmode+vrule` appends
+    /// `scan_rule_spec` to the formula.  It is not a noad, so no inter-atom
+    /// spacing goes around it, but its dimensions take part in the formula's
+    /// height and depth.
+    Node(Node),
 }

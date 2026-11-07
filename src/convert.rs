@@ -195,6 +195,15 @@ fn mlist_to_hlist_measured(
             Item::Choice { .. } => unreachable!("choices are expanded first"),
             Item::Middle(delimiter) => middles.push((list.len(), *delimiter)),
             Item::Penalty(value) => list.push(Node::Penalty(*value)),
+            // A rule node is copied through; its dimensions count towards
+            // max_h/max_d just as a noad's do (tex.web:14360), and it leaves
+            // the class of the preceding atom alone (tex.web:14950).
+            Item::Node(node) => {
+                list.push(node.clone());
+                let dims = node.dims();
+                max_h = max_h.max(dims.height);
+                max_d = max_d.max(dims.depth);
+            }
         }
     }
 

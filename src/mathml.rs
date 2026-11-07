@@ -95,6 +95,9 @@ fn write_item(out: &mut String, item: &Item, style: &mut Style) {
         Item::NonScript => {}
         Item::Middle(delimiter) => write_delimiter(out, *delimiter, Class::Open, true),
         Item::Penalty(_) => {}
+        // A bare rule has no MathML counterpart; like a penalty it only
+        // affects the box the formula is set into, not the notation.
+        Item::Node(_) => {}
     }
 }
 
