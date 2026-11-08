@@ -1841,6 +1841,15 @@ fn clean_box(field: &Script, style: Style, fonts: &impl MathFonts, params: &Para
     if matches!(boxed.list.as_slice(), [Node::Glyph(_), Node::Kern(_)]) {
         boxed.list.pop();
     }
+    // `(link(q)=null) and (type(q)<=vlist_node) and (shift_amount(q)=0)`:
+    // the field is one unshifted box, which is already clean, so TeX uses it
+    // rather than packing another hbox around it (tex.web:14193).  A
+    // `\mbox` in a superscript therefore stays one box deep.
+    if let [Node::HList(inner)] = boxed.list.as_slice() {
+        if inner.shift == 0 {
+            return inner.clone();
+        }
+    }
     boxed
 }
 

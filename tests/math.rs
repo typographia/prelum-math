@@ -5,7 +5,7 @@
 mod common;
 
 use common::{atom, glues, glyphs, set};
-use prelum_box::{Glue, Node, Order};
+use prelum_box::{Glue, HList, Node, Order};
 use prelum_math::{Atom, Class, Item, MathChar, Nucleus, Script, Style};
 
 /// An atom of `class` with character `ch` as its nucleus and a script.
@@ -397,5 +397,50 @@ fn a_script_at_the_start_gets_a_dummy_atom() {
     assert_eq!(
         atom.sup,
         Some(Script::Char(MathChar::new(0, u32::from(b'2'))))
+    );
+}
+
+#[test]
+fn rule_success_an_already_clean_script_box_is_reused() {
+    // A superscript that is one unshifted box -- \mbox in a formula -- is
+    // used as it stands rather than packed again (tex.web:14193).
+    let mut inner = HList::default();
+    inner.dims.width = 100_000;
+    inner.dims.height = 40_000;
+    let mut atom = Atom::new(Class::Ord, Nucleus::Char(MathChar::new(0, u32::from(b'a'))));
+    atom.sup = Some(Script::List(vec![Item::Atom(Atom::new(
+        Class::Ord,
+        Nucleus::Node(Node::HList(inner)),
+    ))]));
+    let nodes = set(&[Item::Atom(atom)], Style::Text);
+    let script = script_box(&nodes);
+    assert!(
+        script.list.is_empty(),
+        "the box is used as it stands: {:?}",
+        script.list
+    );
+    // Its width is the box's, plus \scriptspace.
+    assert_eq!(script.dims.width, 100_000 + 32_768);
+}
+
+#[test]
+fn rule_failure_an_already_clean_script_box_is_reused_1() {
+    // A shifted box is not clean, so it is packed in an hbox of its own.
+    let mut inner = HList::default();
+    inner.dims.width = 100_000;
+    inner.dims.height = 40_000;
+    inner.shift = 65_536;
+    let mut atom = Atom::new(Class::Ord, Nucleus::Char(MathChar::new(0, u32::from(b'a'))));
+    atom.sup = Some(Script::List(vec![Item::Atom(Atom::new(
+        Class::Ord,
+        Nucleus::Node(Node::HList(inner)),
+    ))]));
+    let nodes = set(&[Item::Atom(atom)], Style::Text);
+    let script = script_box(&nodes);
+    assert_eq!(script.list.len(), 1, "{:?}", script.list);
+    assert!(
+        matches!(script.list[0], Node::HList(_)),
+        "{:?}",
+        script.list
     );
 }
