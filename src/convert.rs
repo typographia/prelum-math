@@ -45,6 +45,11 @@ pub struct Parameters {
     /// `\delimitershortfall`: how much of that distance a delimiter may
     /// leave uncovered (tex.web:5312).
     pub delimiter_shortfall: Scaled,
+    /// `\relpenalty`: the penalty after a relation in a paragraph
+    /// (tex.web:15092).
+    pub rel_penalty: i32,
+    /// `\binoppenalty`: the same after a binary operator.
+    pub bin_op_penalty: i32,
 }
 
 impl Parameters {
@@ -58,8 +63,13 @@ impl Parameters {
         null_delimiter_space: 78_643,
         delimiter_factor: 901,
         delimiter_shortfall: 5 * 65536,
+        rel_penalty: 500,
+        bin_op_penalty: 700,
     };
 }
+
+/// `inf_penalty` (tex.web:4969): a penalty this large is not appended.
+const INF_PENALTY: i32 = 10_000;
 
 /// The spacing table (tex.web:15062): eight rows of eight digits.
 ///
@@ -85,7 +95,29 @@ pub fn mlist_to_hlist(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> HList {
-    mlist_to_hlist_measured(items, style, fonts, params).0
+    mlist_to_hlist_with(items, style, fonts, params, false)
+}
+
+/// The same, saying whether relation and binary-operator penalties belong in
+/// the list.  A paragraph's inline formula gets them (`mlist_penalties` is
+/// `mode>0` in `Finish math in text`, tex.web:22463); a formula in a box and
+/// a nested conversion do not.
+#[must_use]
+pub fn mlist_to_hlist_with(
+    items: &[Item],
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+    penalties: bool,
+) -> HList {
+    mlist_to_hlist_measured(items, style, fonts, params, penalties).0
+}
+
+/// A nested conversion: an operator's limits, a fraction, a script, an
+/// array cell.  TeX clears `mlist_penalties` before each recursive call
+/// (tex.web:14849), so none of these carries a line-breaking penalty.
+fn nested(items: &[Item], style: Style, fonts: &impl MathFonts, params: &Parameters) -> HList {
+    mlist_to_hlist_measured(items, style, fonts, params, false).0
 }
 
 /// The same, and the tallest height and deepest depth of any atom in the
@@ -101,6 +133,7 @@ fn mlist_to_hlist_measured(
     style: Style,
     fonts: &impl MathFonts,
     params: &Parameters,
+    penalties: bool,
 ) -> (HList, Scaled, Scaled) {
     // A ligature can merge two atoms or put one between them, so the list is
     // rewritten before anything is measured or placed (tex.web:14759).
@@ -128,7 +161,7 @@ fn mlist_to_hlist_measured(
     // script styles (tex.web:14391).
     let mut suppress_next = false;
 
-    for item in items {
+    for (index, item) in items.iter().enumerate() {
         if suppress_next {
             suppress_next = false;
             if matches!(
@@ -178,6 +211,28 @@ fn mlist_to_hlist_measured(
                 max_h = max_h.max(dims.height);
                 max_d = max_d.max(dims.depth);
                 previous = Some(class);
+                // `Append any new_hlist entries for q, and any appropriate
+                // penalties` (tex.web:15092): a relation or a binary
+                // operator is followed by its penalty, unless the item
+                // after it is a penalty or another relation.  The penalty
+                // comes before the next pair's spacing, which is why it is
+                // appended here and not with the nucleus.
+                if penalties {
+                    let pen = match class {
+                        Class::Rel => params.rel_penalty,
+                        Class::Bin => params.bin_op_penalty,
+                        _ => INF_PENALTY,
+                    };
+                    let next_is_relation = items.get(index + 1).is_some_and(|next| {
+                        matches!(next, Item::Atom(_)) && classes[next_atom] == Class::Rel
+                    });
+                    let blocked = items.get(index + 1).is_none()
+                        || matches!(items.get(index + 1), Some(Item::Penalty(_)))
+                        || next_is_relation;
+                    if pen < INF_PENALTY && !blocked {
+                        list.push(Node::Penalty(pen));
+                    }
+                }
             }
             // Anything that is not an atom is copied through and does not
             // change the class of the previous atom (tex.web:14950).
@@ -529,7 +584,7 @@ fn append_nucleus(
             0
         }
         Nucleus::List(items) => {
-            list.push(Node::HList(mlist_to_hlist(items, style, fonts, params)));
+            list.push(Node::HList(nested(items, style, fonts, params)));
             0
         }
         Nucleus::Fraction(fraction) => {
@@ -762,7 +817,7 @@ fn limit_box(
 fn nucleus_box(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Parameters) -> HList {
     match &atom.nucleus {
         Nucleus::Char(ch) => clean_box(&Script::Char(*ch), style, fonts, params),
-        Nucleus::List(items) => mlist_to_hlist(items, style, fonts, params),
+        Nucleus::List(items) => nested(items, style, fonts, params),
         Nucleus::Node(node) => HList::packed(vec![node.clone()], Target::Natural),
         Nucleus::VCenter(node) => HList::packed(vec![node.clone()], Target::Natural),
         Nucleus::Empty => HList::packed(Vec::new(), Target::Natural),
@@ -1090,7 +1145,7 @@ fn make_left_right(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> Node {
-    let (body, max_h, max_d) = mlist_to_hlist_measured(&pair.body, style, fonts, params);
+    let (body, max_h, max_d) = mlist_to_hlist_measured(&pair.body, style, fonts, params, false);
     let delta = delimiter_delta(max_h, max_d, style, fonts, params);
 
     let left = var_delimiter(pair.left, style, delta, fonts, params);
@@ -1157,26 +1212,26 @@ fn make_accent(
         Some(font) => font,
         None => {
             return (
-                vec![Node::HList(mlist_to_hlist(body, style, fonts, params))],
+                vec![Node::HList(nested(body, style, fonts, params))],
                 false,
             )
         }
     };
     let Ok(code) = u16::try_from(accent.ch) else {
         return (
-            vec![Node::HList(mlist_to_hlist(body, style, fonts, params))],
+            vec![Node::HList(nested(body, style, fonts, params))],
             false,
         );
     };
     let Some(info) = tfm.char_info(code) else {
         return (
-            vec![Node::HList(mlist_to_hlist(body, style, fonts, params))],
+            vec![Node::HList(nested(body, style, fonts, params))],
             false,
         );
     };
 
     let skew = accent_skew(atom, style, fonts);
-    let mut x = mlist_to_hlist(body, style.cramped(), fonts, params);
+    let mut x = nested(body, style.cramped(), fonts, params);
     let width = x.dims.width;
     let mut height = x.dims.height;
 
@@ -1198,7 +1253,7 @@ fn make_accent(
                 sup: atom.sup.clone(),
                 limits: Limits::Normal,
             };
-            x = mlist_to_hlist(&[Item::Atom(inner)], style, fonts, params);
+            x = nested(&[Item::Atom(inner)], style, fonts, params);
             delta += x.dims.height - height;
             height = x.dims.height;
             consumed = true;
@@ -1335,7 +1390,7 @@ fn bare_char(body: &[Item]) -> Option<MathChar> {
 /// on the axis (tex.web:14455).  A `to` dimension reboxes the result, as
 /// `\hbox to <dimen>` and `\vbox to <dimen>` do.
 fn make_box(boxed: &MathBox, style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
-    let inner = mlist_to_hlist(&boxed.body, style, fonts, params);
+    let inner = nested(&boxed.body, style, fonts, params);
     match boxed.kind {
         BoxKind::Horizontal => {
             let out = match boxed.to {
@@ -1390,7 +1445,7 @@ fn make_fbox(body: &[Item], style: Style, fonts: &impl MathFonts, params: &Param
     let em = symbol_param(fonts, style.size(), 5);
     let rule = (em * 4 / 100).max(1);
     let pad = em * 3 / 10;
-    let inner = mlist_to_hlist(body, style, fonts, params);
+    let inner = nested(body, style, fonts, params);
     let width = inner.dims.width;
     let height = inner.dims.height;
     let depth = inner.dims.depth;
@@ -1429,7 +1484,7 @@ fn make_cancel(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> Node {
-    let inner = mlist_to_hlist(body, style, fonts, params);
+    let inner = nested(body, style, fonts, params);
     let width = inner.dims.width.max(1);
     let height = inner.dims.height;
     let depth = inner.dims.depth;
@@ -1526,7 +1581,7 @@ fn make_array(
         .iter()
         .map(|row| {
             row.iter()
-                .map(|cell| mlist_to_hlist(cell, style, fonts, params))
+                .map(|cell| nested(cell, style, fonts, params))
                 .collect()
         })
         .collect();
@@ -1634,7 +1689,7 @@ fn make_stack(
     let lineskip = em / 10;
     let mut boxes: Vec<HList> = lines
         .iter()
-        .map(|line| mlist_to_hlist(line, Style::Script, fonts, params))
+        .map(|line| nested(line, Style::Script, fonts, params))
         .collect();
     let width = boxes
         .iter()
@@ -1663,7 +1718,7 @@ fn make_phantom(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> Node {
-    let mut body = mlist_to_hlist(&phantom.body, style, fonts, params);
+    let mut body = nested(&phantom.body, style, fonts, params);
     if phantom.visible {
         // `\smash` keeps the ink but hides the height and depth.
         body.dims.height = 0;
@@ -1823,7 +1878,7 @@ fn clean_box_items(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> HList {
-    mlist_to_hlist(items, style, fonts, params)
+    nested(items, style, fonts, params)
 }
 
 /// `clean_box` (tex.web:14173): a script field set at `style`, with no shift.
@@ -1831,9 +1886,9 @@ fn clean_box(field: &Script, style: Style, fonts: &impl MathFonts, params: &Para
     let mut boxed = match field {
         Script::Char(ch) => {
             let atom = Atom::new(Class::Ord, Nucleus::Char(*ch));
-            mlist_to_hlist(&[Item::Atom(atom)], style, fonts, params)
+            nested(&[Item::Atom(atom)], style, fonts, params)
         }
-        Script::List(items) => mlist_to_hlist(items, style, fonts, params),
+        Script::List(items) => nested(items, style, fonts, params),
     };
     // @<Simplify a trivial box@> (tex.web:14202): the italic correction
     // after a lone character is not needed inside the box.  The width it

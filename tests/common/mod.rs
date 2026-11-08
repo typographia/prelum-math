@@ -10,7 +10,8 @@
 use prelum_box::{Glue, Node};
 use prelum_font_tfm::Tfm;
 use prelum_math::{
-    mlist_to_hlist, Atom, Class, Families, Item, MathChar, Nucleus, Parameters, Size, Style,
+    mlist_to_hlist_with, Atom, Class, Families, Item, MathChar, Nucleus,
+    Parameters, Size, Style,
 };
 
 pub fn put16(b: &mut [u8], at: usize, v: u16) {
@@ -91,6 +92,16 @@ pub fn rule_font() -> Tfm {
 /// Each size gets its own identifier -- 7 for text, 8 for script, 9 for
 /// script_script -- so that a glyph names the table it was set from.
 pub fn set(list: &[Item], style: Style) -> Vec<Node> {
+    convert(list, style, false)
+}
+
+/// The same, as a paragraph's inline formula: relation and binary-operator
+/// penalties are kept.
+pub fn set_with_penalties(list: &[Item], style: Style) -> Vec<Node> {
+    convert(list, style, true)
+}
+
+fn convert(list: &[Item], style: Style, penalties: bool) -> Vec<Node> {
     let tfm = font();
     let extension = rule_font();
     let mut fonts = Families::new();
@@ -101,7 +112,7 @@ pub fn set(list: &[Item], style: Style) -> Vec<Node> {
         fonts.set(size, 2, id, &tfm);
         fonts.set(size, 3, id, &extension);
     }
-    mlist_to_hlist(list, style, &fonts, &Parameters::PLAIN).list
+    mlist_to_hlist_with(list, style, &fonts, &Parameters::PLAIN, penalties).list
 }
 
 /// An atom whose nucleus is character `ch` of family zero.

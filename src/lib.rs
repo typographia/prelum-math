@@ -45,7 +45,7 @@ pub use atom::{
     ArrayKind, Atom, Bar, BoxKind, CancelKind, Class, ColumnAlign, Fraction, Item, LeftRight,
     Limits, MathArray, MathBox, MathChar, Nucleus, Phantom, Radical, Script, TextPiece,
 };
-pub use convert::{mlist_to_hlist, Parameters};
+pub use convert::{mlist_to_hlist, mlist_to_hlist_with, Parameters};
 pub use delim::{var_delimiter, Delimiter, RADICAL};
 pub use fonts::{Families, MathFonts};
 pub use mathml::to_mathml;

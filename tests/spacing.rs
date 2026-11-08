@@ -25,6 +25,24 @@ fn glues(nodes: &[Node]) -> Vec<Glue> {
         .collect()
 }
 
+fn set_with_penalties(tex: &str, style: Style) -> Vec<Node> {
+    let items = Formula::parse(tex)
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    common::set_with_penalties(&items, style)
+}
+
+fn penalties(nodes: &[Node]) -> Vec<i32> {
+    nodes
+        .iter()
+        .filter_map(|node| match node {
+            Node::Penalty(value) => Some(*value),
+            _ => None,
+        })
+        .collect()
+}
+
 fn kerns(nodes: &[Node]) -> Vec<i32> {
     nodes
         .iter()
@@ -113,4 +131,34 @@ fn rule_success_explicit_spacing_is_read_as_an_item() {
             ..
         })
     ));
+}
+
+#[test]
+fn a_relation_carries_its_penalty_in_a_paragraph() {
+    // `Append any new_hlist entries for q, and any appropriate penalties`
+    // (tex.web:15092): the penalty follows the relation's own nodes and
+    // comes before the space of the pair that follows, so the line breaker
+    // can break after `=` at \relpenalty.
+    let nodes = set_with_penalties(r"a=b", Style::Text);
+    assert_eq!(penalties(&nodes), vec![500]);
+    let at = nodes
+        .iter()
+        .position(|node| matches!(node, Node::Penalty(_)))
+        .expect("the penalty is there");
+    assert!(matches!(nodes[at - 1], Node::Glyph(_)), "{:?}", nodes);
+    assert!(matches!(nodes[at + 1], Node::Glue(_)), "{:?}", nodes);
+}
+
+#[test]
+fn a_relation_followed_by_another_relation_gets_no_penalty() {
+    // The guard is `type(link(q))<>rel_noad` (tex.web:15095): `a==b` is
+    // penalised once, after the second relation only.
+    let nodes = set_with_penalties(r"a==b", Style::Text);
+    assert_eq!(penalties(&nodes), vec![500]);
+}
+
+#[test]
+fn a_binary_operator_carries_its_penalty() {
+    let nodes = set_with_penalties(r"a+b", Style::Text);
+    assert_eq!(penalties(&nodes), vec![700]);
 }

@@ -172,6 +172,7 @@ impl Formula {
     /// The same, with the parameters the caller supplies.
     #[must_use]
     pub fn layout_with(&self, style: Style, fonts: &impl MathFonts, params: &Parameters) -> HList {
+        // No paragraph is being built here, so no line-breaking penalties.
         mlist_to_hlist(&self.items, style, fonts, params)
     }
 }
