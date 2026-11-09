@@ -134,7 +134,7 @@ fn rule_success_explicit_spacing_is_read_as_an_item() {
 }
 
 #[test]
-fn a_relation_carries_its_penalty_in_a_paragraph() {
+fn rule_success_a_relation_is_followed_by_its_penalty() {
     // `Append any new_hlist entries for q, and any appropriate penalties`
     // (tex.web:15092): the penalty follows the relation's own nodes and
     // comes before the space of the pair that follows, so the line breaker
@@ -150,7 +150,7 @@ fn a_relation_carries_its_penalty_in_a_paragraph() {
 }
 
 #[test]
-fn a_relation_followed_by_another_relation_gets_no_penalty() {
+fn rule_failure_a_relation_is_followed_by_its_penalty_1() {
     // The guard is `type(link(q))<>rel_noad` (tex.web:15095): `a==b` is
     // penalised once, after the second relation only.
     let nodes = set_with_penalties(r"a==b", Style::Text);
@@ -158,7 +158,7 @@ fn a_relation_followed_by_another_relation_gets_no_penalty() {
 }
 
 #[test]
-fn a_binary_operator_carries_its_penalty() {
+fn rule_success_a_relation_is_followed_by_its_penalty_2() {
     let nodes = set_with_penalties(r"a+b", Style::Text);
     assert_eq!(penalties(&nodes), vec![700]);
 }

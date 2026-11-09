@@ -202,7 +202,14 @@ fn mlist_to_hlist_measured(
                     // into its own box (tex.web:14568).
                     scripts &= !consumed;
                 } else {
-                    delta = append_nucleus(&mut list, atom, style, fonts, params);
+                    delta = append_nucleus(
+                        &mut list,
+                        atom,
+                        style,
+                        fonts,
+                        params,
+                        is_math_text_char(items, index),
+                    );
                 }
                 if scripts {
                     make_scripts(&mut list, start, atom, delta, style, fonts, params);
@@ -363,6 +370,39 @@ fn ligate(items: &mut Vec<Item>, style: Style, fonts: &impl MathFonts) {
             _ => at += 1,
         }
     }
+}
+
+/// `make_ord` turns a character into `math_text_char` when the atom after it
+/// is an ord..punct noad of the same family (tex.web:14766).  A text font
+/// then drops the character's italic correction, because the character is
+/// mid-word (tex.web:14866).  A math font has no interword space and keeps
+/// it.
+fn is_math_text_char(items: &[Item], index: usize) -> bool {
+    let Some(Item::Atom(atom)) = items.get(index) else {
+        return false;
+    };
+    if atom.sub.is_some() || atom.sup.is_some() {
+        return false;
+    }
+    let Nucleus::Char(here) = &atom.nucleus else {
+        return false;
+    };
+    let Some(Item::Atom(next)) = items.get(index + 1) else {
+        return false;
+    };
+    if !matches!(
+        next.class,
+        Class::Ord
+            | Class::Op
+            | Class::Bin
+            | Class::Rel
+            | Class::Open
+            | Class::Close
+            | Class::Punct
+    ) {
+        return false;
+    }
+    matches!(&next.nucleus, Nucleus::Char(other) if other.family == here.family)
 }
 
 /// `make_ord` (tex.web:14759): one ligature or kern between the atom at `at`
@@ -559,6 +599,7 @@ fn append_nucleus(
     style: Style,
     fonts: &impl MathFonts,
     params: &Parameters,
+    text_char: bool,
 ) -> Scaled {
     match &atom.nucleus {
         Nucleus::Empty => 0,
@@ -663,11 +704,20 @@ fn append_nucleus(
                 ch.ch,
                 Dimensions::new(info.width, info.height, info.depth),
             )));
-            if atom.sub.is_none() && info.italic != 0 {
-                list.push(Node::Kern(info.italic));
+            // `(math_type=math_text_char) and (space(cur_f)<>0)`: a
+            // character that is mid-word in a text font takes no italic
+            // correction (tex.web:14866); a math font has no interword
+            // space and keeps it.
+            let italic = if text_char && tfm.param(1).unwrap_or(0) != 0 {
                 0
             } else {
                 info.italic
+            };
+            if atom.sub.is_none() && italic != 0 {
+                list.push(Node::Kern(italic));
+                0
+            } else {
+                italic
             }
         }
     }
@@ -721,7 +771,7 @@ fn make_op(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Parameter
         // the limits are beside it, the ordinary path still applies.
         _ if !limits => {
             let mut nodes = Vec::new();
-            let delta = append_nucleus(&mut nodes, atom, style, fonts, params);
+            let delta = append_nucleus(&mut nodes, atom, style, fonts, params, false);
             return Operator {
                 nodes,
                 delta,
@@ -826,7 +876,7 @@ fn nucleus_box(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Param
         // A fraction or a radical already lays out as one box.
         _ => {
             let mut nodes = Vec::new();
-            append_nucleus(&mut nodes, atom, style, fonts, params);
+            append_nucleus(&mut nodes, atom, style, fonts, params, false);
             HList::packed(nodes, Target::Natural)
         }
     }

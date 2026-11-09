@@ -56,6 +56,33 @@ pub fn metrics(np: usize, params: &[(usize, u32)]) -> Tfm {
     Tfm::parse(&b).expect("the font is valid")
 }
 
+/// The same font with an interword space (fontdimen 2), which is what makes
+/// it a text font: `make_ord` drops a mid-word character's italic correction
+/// in one (tex.web:14866).
+pub fn text_font() -> Tfm {
+    metrics(
+        22,
+        &[
+            (1, 0x0005_5555),  // interword space: a third of an em
+            (4, 0x0008_0000),  // x-height: 0.5em
+            (5, 0x0010_0000),  // quad: one em
+            (7, 0x000A_0000),  // num1: 0.625em
+            (8, 0x0009_0000),  // num2: 0.5625em
+            (9, 0x0008_0000),  // num3: 0.5em
+            (10, 0x000A_0000), // denom1: 0.625em
+            (11, 0x0009_0000), // denom2: 0.5625em
+            (12, 0x0004_0000), // sup1: 0.25em
+            (13, 0x0005_0000), // sup2: 0.3125em
+            (14, 0x0003_0000), // sup3: 0.1875em
+            (15, 0x0002_0000), // sub1: 0.125em
+            (16, 0x0004_0000), // sub2: 0.25em
+            (17, 0x0002_0000), // sup_drop: 0.125em
+            (18, 0x0001_0000), // sub_drop: 0.0625em
+            (21, 0x0004_0000), // axis height: 0.25em
+        ],
+    )
+}
+
 /// The symbol font: the x-height, the quad, the num/denom and script
 /// parameters, and the axis height.
 pub fn font() -> Tfm {
@@ -99,6 +126,18 @@ pub fn set(list: &[Item], style: Style) -> Vec<Node> {
 /// penalties are kept.
 pub fn set_with_penalties(list: &[Item], style: Style) -> Vec<Node> {
     convert(list, style, true)
+}
+
+/// The same, with the characters in a text font -- one that has an interword
+/// space, so a mid-word character loses its italic correction.
+pub fn set_in_text_font(list: &[Item], style: Style) -> Vec<Node> {
+    let tfm = text_font();
+    let mut fonts = Families::new();
+    for (size, id) in [(Size::Text, 7), (Size::Script, 8), (Size::ScriptScript, 9)] {
+        fonts.set(size, 0, id, &tfm);
+        fonts.set(size, 2, id, &tfm);
+    }
+    mlist_to_hlist_with(list, style, &fonts, &Parameters::PLAIN, false).list
 }
 
 fn convert(list: &[Item], style: Style, penalties: bool) -> Vec<Node> {

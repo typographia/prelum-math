@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{atom, glues, glyphs, set};
+use common::{atom, glues, glyphs, set, set_in_text_font};
 use prelum_box::{Glue, HList, Node, Order};
 use prelum_math::{Atom, Class, Item, MathChar, Nucleus, Script, Style};
 
@@ -69,6 +69,26 @@ fn rule_success_an_italic_correction_follows_the_character() {
     let nodes = set(&[atom(Class::Ord, b'a')], Style::Text);
     assert_eq!(nodes.len(), 2);
     assert_eq!(nodes[1], Node::Kern(81_920));
+}
+
+#[test]
+fn rule_success_an_italic_correction_is_dropped_mid_word() {
+    // Two characters of one family in a text font: the first is mid-word,
+    // so its correction is dropped (tex.web:14766, 14866) and only the last
+    // character keeps one.
+    let nodes = set_in_text_font(&[atom(Class::Ord, b'a'), atom(Class::Ord, b'a')], Style::Text);
+    assert_eq!(nodes.len(), 3, "{nodes:?}");
+    assert!(matches!(nodes[0], Node::Glyph(_)));
+    assert!(matches!(nodes[1], Node::Glyph(_)));
+    assert_eq!(nodes[2], Node::Kern(81_920));
+}
+
+#[test]
+fn rule_failure_an_italic_correction_is_dropped_mid_word_1() {
+    // The fixture font has no interword space, which is what a math font
+    // looks like, so the correction stays between the characters.
+    let nodes = set(&[atom(Class::Ord, b'a'), atom(Class::Ord, b'a')], Style::Text);
+    assert_eq!(nodes.len(), 4, "{nodes:?}");
 }
 
 #[test]
