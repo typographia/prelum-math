@@ -992,13 +992,25 @@ fn make_scripts(
             let mut y = clean_box(sub, style.sub(), fonts, params);
             x.dims.width += params.script_space;
             y.dims.width += params.script_space;
+            // `Construct a superscript box x` (tex.web:14928) runs before
+            // the combination and has already raised `shift_up` to the
+            // parameters' minimum: the clearance below is measured from it.
+            let sup_clearance = if style.is_cramped() {
+                symbol_param(fonts, style.size(), SUP3)
+            } else if style.code() < Style::Text.code() {
+                symbol_param(fonts, style.size(), SUP1)
+            } else {
+                symbol_param(fonts, style.size(), SUP2)
+            };
+            shift_up = shift_up.max(sup_clearance);
+            let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
+            shift_up = shift_up.max(x.dims.depth + x_height.abs() / 4);
             shift_down = shift_down.max(symbol_param(fonts, style.size(), SUB2));
             let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
             let mut clearance =
                 4 * rule - ((shift_up - x.dims.depth) - (y.dims.height - shift_down));
             if clearance > 0 {
                 shift_down += clearance;
-                let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
                 clearance = (x_height * 4).abs() / 5 - (shift_up - x.dims.depth);
                 if clearance > 0 {
                     shift_up += clearance;
