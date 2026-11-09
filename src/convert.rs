@@ -574,7 +574,9 @@ fn append_nucleus(
                     let mut v = v.clone();
                     let delta = v.dims.height + v.dims.depth;
                     let axis = symbol_param(fonts, style.size(), AXIS_HEIGHT);
-                    v.dims.height = axis + delta / 2;
+                    // `half`, not a division: TeX rounds an odd height plus
+                    // depth up (tex.web:14462).
+                    v.dims.height = axis + half(delta);
                     v.dims.depth = delta - v.dims.height;
                     Node::VList(v)
                 }
@@ -711,7 +713,7 @@ fn make_op(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Parameter
                 // standing after the character (tex.web:14696).
                 boxed.dims.width -= delta;
             }
-            boxed.shift = (boxed.dims.height - boxed.dims.depth) / 2
+            boxed.shift = half(boxed.dims.height - boxed.dims.depth)
                 - symbol_param(fonts, style.size(), AXIS_HEIGHT);
             (boxed, delta)
         }
@@ -779,11 +781,11 @@ fn limit_box(
 
     if let Some(boxed) = &mut sup {
         *boxed = rebox(boxed.clone(), width);
-        boxed.shift = delta / 2;
+        boxed.shift = half(delta);
     }
     if let Some(boxed) = &mut sub {
         *boxed = rebox(boxed.clone(), width);
-        boxed.shift = -(delta / 2);
+        boxed.shift = -half(delta);
     }
 
     let spacing5 = extension_param(fonts, style.size(), BIG_OP_SPACING5);
@@ -1261,7 +1263,7 @@ fn make_accent(
     }
 
     let mut accent_box = char_box(id, code, info);
-    accent_box.shift = skew + (width - accent_box.dims.width) / 2;
+    accent_box.shift = skew + half(width - accent_box.dims.width);
     accent_box.dims.width = 0;
     let body_width = x.dims.width;
     let list = vec![Node::HList(accent_box), Node::Kern(-delta), Node::HList(x)];
@@ -1408,7 +1410,7 @@ fn make_box(boxed: &MathBox, style: Style, fonts: &impl MathFonts, params: &Para
             if boxed.kind == BoxKind::Centered {
                 let delta = v.dims.height + v.dims.depth;
                 let axis = symbol_param(fonts, style.size(), AXIS_HEIGHT);
-                v.dims.height = axis + delta / 2;
+                v.dims.height = axis + half(delta);
                 v.dims.depth = delta - v.dims.height;
             }
             Node::VList(v)
@@ -1619,7 +1621,7 @@ fn make_array(
     let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
     let height = v.dims.height;
     let depth = v.dims.depth;
-    v.shift = (height - depth) / 2 - axis;
+    v.shift = half(height - depth) - axis;
 
     let (left, right) = array.kind.delimiters();
     let mut outer = Vec::new();
