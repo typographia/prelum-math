@@ -284,10 +284,11 @@ fn script_box(nodes: &[Node]) -> &prelum_box::HList {
 fn rule_success_a_superscript_is_set_above_the_nucleus() {
     let nodes = set(&[scripted(Class::Ord, b'a', None, Some(b'a'))], Style::Text);
     let script = script_box(&nodes);
-    // The nucleus is a character with an italic correction, so it is packed
-    // with its kern first: height 0.75em minus sup_drop 0.125em, which
-    // beats sup2's 0.3125em and the depth plus a quarter of the x-height.
-    assert_eq!(script.shift, -409_600);
+    // `is_char_node(p)` looks at the first node only (tex.web:14890), so a
+    // character keeps its scripts at the parameters' distance even though
+    // its italic correction follows as a kern: sup2's 0.3125em against the
+    // superscript's depth plus a quarter of the x-height, which is 0.375em.
+    assert_eq!(script.shift, -245_760);
     // The box is set from the script table, not the text one.
     assert!(script.list.iter().any(|node| matches!(
         node,
@@ -351,10 +352,11 @@ fn rule_success_the_italic_correction_offsets_the_superscript() {
 #[test]
 fn rule_failure_the_italic_correction_offsets_the_superscript_1() {
     // Without a subscript the correction stays a kern after the character,
-    // and the superscript is placed from the parameters alone.
+    // and because the first node is still a character the superscript is
+    // placed from the parameters alone.
     let nodes = set(&[scripted(Class::Ord, b'a', None, Some(b'a'))], Style::Text);
     assert_eq!(nodes[1], Node::Kern(81_920));
-    assert_eq!(script_box(&nodes).shift, -409_600);
+    assert_eq!(script_box(&nodes).shift, -245_760);
 }
 
 #[test]

@@ -1950,8 +1950,12 @@ fn clean_box(field: &Script, style: Style, fonts: &impl MathFonts, params: &Para
 
 /// Whether the nodes of a nucleus are a single character, which is what
 /// `is_char_node(p)` asks (tex.web:14887).
+/// `is_char_node(p)` (tex.web:14890): the check is on the *first* node, not
+/// on the whole list.  A character that carries its italic correction as a
+/// kern is therefore still a "character" here, and the scripts take no
+/// minimum shift from the nucleus's height and depth.
 fn is_character(nodes: &[Node]) -> bool {
-    matches!(nodes, [Node::Glyph(_)])
+    matches!(nodes.first(), Some(Node::Glyph(_)))
 }
 
 // The symbol font's parameters, by the number tex.web gives them; the
