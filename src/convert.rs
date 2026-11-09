@@ -276,7 +276,7 @@ fn mlist_to_hlist_measured(
         let delta = delimiter_delta(max_h, max_d, list_style, fonts, params);
         for (at, delimiter) in middles.into_iter().rev() {
             let boxed = var_delimiter(delimiter, style, delta, fonts, params);
-            list.insert(at, Node::HList(boxed));
+            list.insert(at, boxed);
         }
     }
 
@@ -1121,7 +1121,7 @@ fn make_fraction(
     };
     let left = var_delimiter(fraction.left, style, delta, fonts, params);
     let right = var_delimiter(fraction.right, style, delta, fonts, params);
-    let list = vec![Node::HList(left), Node::VList(v), Node::HList(right)];
+    let list = vec![left, Node::VList(v), right];
     Node::HList(HList::packed(list, Target::Natural))
 }
 
@@ -1155,14 +1155,14 @@ fn make_radical(
         fonts,
         params,
     );
-    let delta = sign.dims.depth - (x.dims.height + x.dims.depth + clearance);
+    let delta = sign.dims().depth - (x.dims.height + x.dims.depth + clearance);
     if delta > 0 {
         // `half(delta)` is `(delta+1) div 2` (tex.web:14489).
         clearance += (delta + 1) / 2;
     }
-    sign.shift = -(x.dims.height + clearance);
-    let over = overbar(&mut x, clearance, sign.dims.height);
-    let core = HList::packed(vec![Node::HList(sign), over], Target::Natural);
+    sign.set_shift(-(x.dims.height + clearance));
+    let over = overbar(&mut x, clearance, sign.dims().height);
+    let core = HList::packed(vec![sign, over], Target::Natural);
     let Some(index) = &radical.index else {
         return Node::HList(core);
     };
@@ -1206,9 +1206,9 @@ fn make_left_right(
     // (left_noad/right_noad are noads, not a box around a subformula), so
     // the body is spliced here rather than nested one level down.
     let mut list = Vec::with_capacity(body.list.len() + 2);
-    list.push(Node::HList(left));
+    list.push(left);
     list.extend(body.list);
-    list.push(Node::HList(right));
+    list.push(right);
     Node::HList(HList::packed(list, Target::Natural))
 }
 
@@ -1484,7 +1484,7 @@ fn make_big_delimiter(
     let boxed = var_delimiter(delimiter, style, delta, fonts, params);
     let mut body = HList::packed(Vec::new(), Target::Natural);
     body.dims.height = height;
-    let list = vec![Node::HList(boxed), Node::HList(body)];
+    let list = vec![boxed, Node::HList(body)];
     Node::HList(HList::packed(list, Target::Natural))
 }
 
@@ -1676,23 +1676,11 @@ fn make_array(
     let (left, right) = array.kind.delimiters();
     let mut outer = Vec::new();
     if let Some(delimiter) = left {
-        outer.push(Node::HList(var_delimiter(
-            delimiter,
-            style,
-            height + depth,
-            fonts,
-            params,
-        )));
+        outer.push(var_delimiter(delimiter, style, height + depth, fonts, params));
     }
     outer.push(Node::VList(v));
     if let Some(delimiter) = right {
-        outer.push(Node::HList(var_delimiter(
-            delimiter,
-            style,
-            height + depth,
-            fonts,
-            params,
-        )));
+        outer.push(var_delimiter(delimiter, style, height + depth, fonts, params));
     }
     if outer.len() == 1 {
         outer.pop().expect("one node")
@@ -2009,7 +1997,7 @@ pub(crate) fn extension_param(fonts: &impl MathFonts, size: Size, index: usize) 
 }
 
 /// `half` (tex.web:14489): `(x+1) div 2`, with TeX's floor division.
-fn half(x: Scaled) -> Scaled {
+pub(crate) fn half(x: Scaled) -> Scaled {
     (x + 1).div_euclid(2)
 }
 

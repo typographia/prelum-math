@@ -12,7 +12,7 @@ use prelum_box::{Dimensions, Glyph, HList, Node, Scaled, Target, VList, MAX_DIME
 use prelum_font_tfm::{CharInfo, Tag, Tfm};
 
 use crate::atom::MathChar;
-use crate::convert::{symbol_param, Parameters, AXIS_HEIGHT};
+use crate::convert::{half, symbol_param, Parameters, AXIS_HEIGHT};
 use crate::fonts::MathFonts;
 use crate::style::{Size, Style};
 
@@ -63,7 +63,7 @@ pub fn var_delimiter(
     height: Scaled,
     fonts: &impl MathFonts,
     params: &Parameters,
-) -> HList {
+) -> Node {
     let mut found: Option<(u16, Size, u8, u16)> = None;
     let mut tallest = 0;
 
@@ -118,23 +118,24 @@ pub fn var_delimiter(
     let mut boxed = match found {
         Some((id, size, family, code)) => {
             let Some((_, tfm)) = fonts.font(size, family) else {
-                return null_delimiter(params);
+                return Node::HList(null_delimiter(params));
             };
             let Some(info) = tfm.char_info(code) else {
-                return null_delimiter(params);
+                return Node::HList(null_delimiter(params));
             };
             if info.tag == Tag::Extensible {
                 extensible_box(tfm, id, info.remainder, height)
             } else {
-                char_box(id, code, info)
+                Node::HList(char_box(id, code, info))
             }
         }
-        None => null_delimiter(params),
+        None => Node::HList(null_delimiter(params)),
     };
 
     // TeX centers the delimiter on the axis, whatever size it found.
     let axis = symbol_param(fonts, style.size(), AXIS_HEIGHT);
-    boxed.shift = (boxed.dims.height - boxed.dims.depth) / 2 - axis;
+    let dims = boxed.dims();
+    boxed.set_shift(half(dims.height - dims.depth) - axis);
     boxed
 }
 
@@ -186,9 +187,9 @@ fn height_plus_depth(tfm: &Tfm, code: u8) -> Scaled {
 /// @<Construct an extensible character@> (tex.web:14030): the top, the
 /// middle, the bottom and as many copies of the repeatable module as the
 /// height asks for.
-fn extensible_box(tfm: &Tfm, id: u16, recipe: u8, height: Scaled) -> HList {
+fn extensible_box(tfm: &Tfm, id: u16, recipe: u8, height: Scaled) -> Node {
     let Some(r) = tfm.extensible().get(usize::from(recipe)) else {
-        return HList::packed(Vec::new(), Target::Natural);
+        return Node::HList(HList::packed(Vec::new(), Target::Natural));
     };
     let (top, mid, bottom, repeat) = (r[0], r[1], r[2], r[3]);
 
@@ -251,5 +252,7 @@ fn extensible_box(tfm: &Tfm, id: u16, recipe: u8, height: Scaled) -> HList {
     boxed.dims.width = width;
     boxed.dims.height = top_height;
     boxed.dims.depth = natural - top_height;
-    HList::packed(vec![Node::VList(boxed)], Target::Natural)
+    // `type(b):=vlist_node` (tex.web:14033): the delimiter is a vlist, not
+    // an hbox around one, which is one box level shallower in the DVI.
+    Node::VList(boxed)
 }

@@ -97,14 +97,23 @@ fn set(list: &[Item], style: Style) -> Vec<Node> {
 /// The parts of a pair: the left delimiter, the body's nodes and the right
 /// delimiter.  The delimiters and the body are siblings in one hlist, as in
 /// TeX; the body is not a box of its own.
-fn pair_of(boxed: &HList) -> (&HList, &[Node], &HList) {
-    let Some(Node::HList(left)) = boxed.list.first() else {
-        panic!("the left delimiter is a box");
+fn pair_of(boxed: &HList) -> (&Node, &[Node], &Node) {
+    let Some(left) = boxed.list.first() else {
+        panic!("the pair has a left delimiter");
     };
-    let Some(Node::HList(right)) = boxed.list.last() else {
-        panic!("the right delimiter is a box");
+    let Some(right) = boxed.list.last() else {
+        panic!("the pair has a right delimiter");
     };
     (left, &boxed.list[1..boxed.list.len() - 1], right)
+}
+
+/// The nodes a delimiter box holds, whether it is a character or a stack.
+fn nodes_of(node: &Node) -> &[Node] {
+    match node {
+        Node::HList(h) => &h.list,
+        Node::VList(v) => &v.list,
+        _ => &[],
+    }
 }
 
 /// The `\left...\right` atom a formula holds.
@@ -139,12 +148,12 @@ fn rule_success_the_delimiters_span_the_body() {
     };
     let (left, _, _) = pair_of(pair);
     assert!(
-        matches!(left.list.first(), Some(Node::VList(_))),
+        matches!(left, Node::VList(_)),
         "the large variant is built from its recipe"
     );
-    assert_eq!(left.dims.width, 327_680);
-    assert_eq!(left.dims.height, 491_520, "the top is three quarters high");
-    assert_eq!(left.dims.depth, 491_520);
+    assert_eq!(left.dims().width, 327_680);
+    assert_eq!(left.dims().height, 491_520, "the top is three quarters high");
+    assert_eq!(left.dims().depth, 491_520);
     assert_eq!(pair.dims.width, 983_040, "two delimiters and the body");
 }
 
@@ -159,8 +168,8 @@ fn rule_success_both_delimiters_get_the_same_size() {
         panic!("the pair is a box");
     };
     let (left, _, right) = pair_of(pair);
-    assert_eq!(left.dims, right.dims);
-    assert_eq!(left.shift, right.shift);
+    assert_eq!(left.dims(), right.dims());
+    assert_eq!(left.shift(), right.shift());
 }
 
 #[test]
@@ -177,13 +186,13 @@ fn rule_success_the_delimiters_are_centered_on_the_axis() {
         panic!("the pair is a box");
     };
     let (left, _, _) = pair_of(pair);
-    assert_eq!(left.dims.height, 327_680);
-    assert_eq!(left.dims.depth, 163_840);
-    assert_eq!(left.shift, -81_920, "half the height less the axis");
+    assert_eq!(left.dims().height, 327_680);
+    assert_eq!(left.dims().depth, 163_840);
+    assert_eq!(left.shift(), -81_920, "half the height less the axis");
     // The axis is a quarter em above the baseline, so the pair spans from
     // there down to the baseline and up by the same amount.
-    assert_eq!(left.dims.height - left.shift, 409_600);
-    assert_eq!(left.dims.depth + left.shift, 81_920);
+    assert_eq!(left.dims().height - left.shift(), 409_600);
+    assert_eq!(left.dims().depth + left.shift(), 81_920);
     assert_eq!((pair.dims.height - pair.dims.depth) / 2, 163_840);
 }
 
@@ -226,8 +235,8 @@ fn rule_success_a_null_delimiter_takes_its_own_space() {
         panic!("the pair is a box");
     };
     let (left, _, _) = pair_of(pair);
-    assert!(left.list.is_empty(), "nothing is drawn");
-    assert_eq!(left.dims.width, 78_643, "the null delimiter space");
+    assert!(nodes_of(left).is_empty(), "nothing is drawn");
+    assert_eq!(left.dims().width, 78_643, "the null delimiter space");
 }
 
 #[test]
@@ -242,7 +251,7 @@ fn rule_failure_a_null_delimiter_takes_its_own_space_1() {
         panic!("the pair is a box");
     };
     let (left, _, _) = pair_of(pair);
-    assert!(!left.list.is_empty());
+    assert!(!nodes_of(left).is_empty());
 }
 
 #[test]

@@ -118,7 +118,7 @@ fn rule_success_a_delimiter_is_built_from_its_recipe() {
         &fonts,
         &Parameters::PLAIN,
     );
-    let Some(Node::VList(v)) = boxed.list.first() else {
+    let Node::VList(v) = &boxed else {
         panic!("the sign is a vlist");
     };
     assert_eq!(v.list.len(), 3, "a top, one module and a bottom");
@@ -139,7 +139,7 @@ fn rule_success_the_delimiter_is_centered_on_the_axis() {
         &Parameters::PLAIN,
     );
     // (height - depth) / 2 - axis height.
-    assert_eq!(boxed.shift, -327_680);
+    assert_eq!(boxed.shift(), -327_680);
 }
 
 #[test]
@@ -156,8 +156,8 @@ fn rule_success_a_taller_variant_is_tried_when_the_size_runs_out() {
     let boxed = var_delimiter(delimiter, Style::Text, 655_360, &fonts, &Parameters::PLAIN);
     let glyph = glyph_of(&boxed).expect("the large variant is a character");
     assert_eq!(glyph.font, 4, "the large variant came from family two");
-    assert_eq!(boxed.dims.height, 491_520);
-    assert_eq!(boxed.dims.depth, 327_680);
+    assert_eq!(boxed.dims().height, 491_520);
+    assert_eq!(boxed.dims().depth, 327_680);
 }
 
 #[test]
@@ -183,13 +183,21 @@ fn rule_success_a_missing_delimiter_is_a_null_box() {
     let fonts = families(&tfm);
     let delimiter = Delimiter::new(MathChar::new(9, 0x70), MathChar::new(9, 0x70));
     let boxed = var_delimiter(delimiter, Style::Text, 655_360, &fonts, &Parameters::PLAIN);
-    assert!(boxed.list.is_empty());
-    assert_eq!(boxed.dims.width, 78_643, "the null delimiter space");
+    let Node::HList(null) = &boxed else {
+        panic!("the null delimiter is an hbox");
+    };
+    assert!(null.list.is_empty());
+    assert_eq!(boxed.dims().width, 78_643, "the null delimiter space");
 }
 
 /// The glyph a delimiter box holds, if it is a plain character.
-fn glyph_of(boxed: &prelum_box::HList) -> Option<&prelum_box::Glyph> {
-    boxed.list.iter().find_map(|node| match node {
+fn glyph_of(boxed: &Node) -> Option<&prelum_box::Glyph> {
+    let list = match boxed {
+        Node::HList(h) => &h.list,
+        Node::VList(v) => &v.list,
+        _ => return None,
+    };
+    list.iter().find_map(|node| match node {
         Node::Glyph(glyph) => Some(glyph),
         Node::HList(inner) => inner.list.iter().find_map(|node| match node {
             Node::Glyph(glyph) => Some(glyph),
@@ -248,7 +256,10 @@ fn rule_failure_a_delimiter_is_built_from_its_recipe_1() {
     fonts.set(Size::Text, 2, 4, &plain);
     let delimiter = Delimiter::new(MathChar::new(0, 0), MathChar::new(2, 0x70));
     let boxed = var_delimiter(delimiter, Style::Text, 655_360, &fonts, &Parameters::PLAIN);
-    let Some(Node::Glyph(glyph)) = boxed.list.first() else {
+    let Node::HList(plain) = &boxed else {
+        panic!("a plain character is an hbox");
+    };
+    let Some(Node::Glyph(glyph)) = plain.list.first() else {
         panic!("a plain character is a glyph, not a vlist");
     };
     assert_eq!(glyph.font, 4);
@@ -295,5 +306,5 @@ fn rule_failure_a_missing_delimiter_is_a_null_box_1() {
     let tfm = extensible();
     let fonts = families(&tfm);
     let boxed = var_delimiter(RADICAL, Style::Text, 655_360, &fonts, &Parameters::PLAIN);
-    assert!(!boxed.list.is_empty());
+    assert!(matches!(boxed, Node::VList(_)), "{boxed:?}");
 }
