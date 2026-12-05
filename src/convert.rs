@@ -845,6 +845,17 @@ fn limit_box(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> Node {
+    // `make_op` centered the operator with a `shift_amount`, and the limits
+    // construct asks `clean_box` for the nucleus a second time: a box with a
+    // shift is packed again, which bakes the vertical shift into the box's
+    // contents and clears the field (tex.web:14192-14195).  Without this the
+    // shift would apply horizontally in the vlist, moving the operator off
+    // the axis.
+    let body = if body.shift != 0 {
+        HList::packed(vec![Node::HList(body)], Target::Natural)
+    } else {
+        body
+    };
     let mut sup = atom
         .sup
         .as_ref()
