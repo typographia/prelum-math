@@ -42,6 +42,7 @@ pub fn plain_params(width: Scaled) -> Params {
         double_hyphen_demerits: 10_000,
         final_hyphen_demerits: 5_000,
         emergency_stretch: 0,
+        last_line_fit: 0,
     }
 }
 
