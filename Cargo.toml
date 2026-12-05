@@ -1,14 +1,17 @@
 [package]
 name = "prelum-math"
 description = "L3: math. A math list becomes a horizontal box."
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-rust-version.workspace = true
+version = "0.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/typographia/prelum-math"
+rust-version = "1.80"
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
 
 [features]
 default = []
@@ -20,6 +23,6 @@ default = []
 text-mode = ["dep:prelum-par"]
 
 [dependencies]
-prelum-box = { path = "../prelum-box" }
-prelum-font-tfm = { path = "../prelum-font-tfm" }
-prelum-par = { path = "../prelum-par", optional = true }
+prelum-box = { git = "https://github.com/typographia/prelum-box.git", rev = "28a0696cbe95718eff11b3fc9d4d7889a4156296"  }
+prelum-font-tfm = { git = "https://github.com/typographia/prelum-font-tfm.git", rev = "0aed60076b2d5d392fd0cf9761dd387621917ad0"  }
+prelum-par = { git = "https://github.com/typographia/prelum-par.git", rev = "b06d7eca7f9ff25d10cb930674f76b4235940b42", optional = true  }
