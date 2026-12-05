@@ -5,9 +5,41 @@
 //! `\scriptscriptfont` fill in the interpreter (tex.web:4745).  A caller
 //! that has no eqtb supplies its own table through [`MathFonts`].
 
-use prelum_font_tfm::Tfm;
+use prelum_font::Metrics;
 
 use crate::style::Size;
+
+/// An atom whose family has no font at the size it is set in.
+///
+/// `fetch` (tex.web:14219) unpacks a `math_char` field: it takes the family's
+/// font for the current size, and when that is the null font it says so and
+/// forgets the character (`math_type:=empty`).  The math crate only names what
+/// it met; a caller that owns the diagnostics reports them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LostChar {
+    /// The size table the family was looked up in.
+    pub size: Size,
+    /// The family, 0..=15.
+    pub family: u8,
+    /// The character code, a byte as `character(a)` is (tex.web:14221).
+    pub ch: u8,
+}
+
+/// What `fetch` could not set.
+///
+/// `fetch` (tex.web:14219) takes the family's font and then the character's
+/// metrics, and either step has its own complaint: no font is `famine`,
+/// `\(\scriptfont 0 is undefined (character ?)`; a font without the
+/// character is `char_warning`, `Missing character: There is no v in font
+/// trip!`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lost {
+    /// The family has no font at this size.
+    Family(LostChar),
+    /// The font has no such character (`char_exists` is false,
+    /// tex.web:14229).
+    Char(LostChar),
+}
 
 /// The fonts a formula is set from.
 ///
@@ -17,7 +49,16 @@ use crate::style::Size;
 pub trait MathFonts {
     /// The identifier and metrics of `family` in `size`, if the slot is
     /// filled.
-    fn font(&self, size: Size, family: u8) -> Option<(u16, &Tfm)>;
+    fn font(&self, size: Size, family: u8) -> Option<(u16, &dyn Metrics)>;
+
+    /// Called where `fetch` finds nothing to set: the family has no font, or
+    /// the font has no such character.
+    ///
+    /// The default does nothing: a caller with no complaints to make loses
+    /// nothing, and one with a diagnostic channel records it.  It is called
+    /// once per field, because TeX clears `math_type` after complaining and
+    /// the field is not looked at again.
+    fn lost(&self, _lost: Lost) {}
 
     /// The font `\text` sets its characters in, at `size`.
     ///
@@ -25,7 +66,7 @@ pub trait MathFonts {
     /// face the document is in -- so the default is family zero, which is
     /// where plain TeX puts the roman font.  A caller with a separate text
     /// face overrides this.
-    fn text_font(&self, size: Size) -> Option<(u16, &Tfm)> {
+    fn text_font(&self, size: Size) -> Option<(u16, &dyn Metrics)> {
         self.font(size, 0)
     }
 
@@ -39,10 +80,13 @@ pub trait MathFonts {
     }
 }
 
+/// One slot of a size table: a font identifier and its metrics.
+type Slot<'a> = Option<(u16, &'a dyn Metrics)>;
+
 /// A plain three-by-sixteen table, for callers that have no font store.
 #[derive(Clone, Debug)]
 pub struct Families<'a> {
-    slots: [[Option<(u16, &'a Tfm)>; 16]; 3],
+    slots: [[Slot<'a>; 16]; 3],
     skew: [[i32; 16]; 3],
 }
 
@@ -60,9 +104,9 @@ impl<'a> Families<'a> {
     ///
     /// A family above fifteen is not a slot: TeX reports "Bad number" and
     /// uses family zero, which the caller does before calling this.
-    pub fn set(&mut self, size: Size, family: u8, id: u16, tfm: &'a Tfm) {
+    pub fn set(&mut self, size: Size, family: u8, id: u16, metrics: &'a dyn Metrics) {
         if let Some(slot) = self.slots[size.index()].get_mut(usize::from(family)) {
-            *slot = Some((id, tfm));
+            *slot = Some((id, metrics));
         }
     }
 
@@ -81,7 +125,7 @@ impl<'a> Default for Families<'a> {
 }
 
 impl MathFonts for Families<'_> {
-    fn font(&self, size: Size, family: u8) -> Option<(u16, &Tfm)> {
+    fn font(&self, size: Size, family: u8) -> Option<(u16, &dyn Metrics)> {
         self.slots[size.index()]
             .get(usize::from(family))
             .copied()
@@ -97,15 +141,19 @@ impl MathFonts for Families<'_> {
 }
 
 impl<T: MathFonts + ?Sized> MathFonts for &T {
-    fn font(&self, size: Size, family: u8) -> Option<(u16, &Tfm)> {
+    fn font(&self, size: Size, family: u8) -> Option<(u16, &dyn Metrics)> {
         (**self).font(size, family)
     }
 
-    fn text_font(&self, size: Size) -> Option<(u16, &Tfm)> {
+    fn text_font(&self, size: Size) -> Option<(u16, &dyn Metrics)> {
         (**self).text_font(size)
     }
 
     fn skew_char(&self, size: Size, family: u8) -> i32 {
         (**self).skew_char(size, family)
+    }
+
+    fn lost(&self, lost: Lost) {
+        (**self).lost(lost);
     }
 }

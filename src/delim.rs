@@ -9,7 +9,8 @@
 //! extensible recipe is built from its parts instead of being used as it is.
 
 use prelum_box::{Dimensions, Glyph, HList, Node, Scaled, Target, VList, MAX_DIMEN};
-use prelum_font_tfm::{CharInfo, Tag, Tfm};
+use prelum_font::Metrics;
+use prelum_font_tfm::{CharInfo, Tag};
 
 use crate::atom::MathChar;
 use crate::convert::{half, symbol_param, Parameters, AXIS_HEIGHT};
@@ -171,7 +172,7 @@ pub(crate) fn char_box(id: u16, code: u16, info: CharInfo) -> HList {
 ///
 /// `stack_into_box` puts a char box in the list, not a bare character: a
 /// vlist counts boxes, and a bare glyph would not be measured.
-fn piece(tfm: &Tfm, id: u16, code: u8) -> Node {
+fn piece(tfm: &dyn Metrics, id: u16, code: u8) -> Node {
     let info = tfm
         .char_info(u16::from(code))
         .expect("the recipe names a character the font has");
@@ -179,7 +180,7 @@ fn piece(tfm: &Tfm, id: u16, code: u8) -> Node {
 }
 
 /// The height plus depth of one character (tex.web:14015).
-fn height_plus_depth(tfm: &Tfm, code: u8) -> Scaled {
+fn height_plus_depth(tfm: &dyn Metrics, code: u8) -> Scaled {
     tfm.char_info(u16::from(code))
         .map_or(0, |info| info.height + info.depth)
 }
@@ -187,7 +188,7 @@ fn height_plus_depth(tfm: &Tfm, code: u8) -> Scaled {
 /// @<Construct an extensible character@> (tex.web:14030): the top, the
 /// middle, the bottom and as many copies of the repeatable module as the
 /// height asks for.
-fn extensible_box(tfm: &Tfm, id: u16, recipe: u8, height: Scaled) -> Node {
+fn extensible_box(tfm: &dyn Metrics, id: u16, recipe: u8, height: Scaled) -> Node {
     let Some(r) = tfm.extensible().get(usize::from(recipe)) else {
         return Node::HList(HList::packed(Vec::new(), Target::Natural));
     };

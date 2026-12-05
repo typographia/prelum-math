@@ -47,7 +47,7 @@ pub use atom::{
 };
 pub use convert::{mlist_to_hlist, mlist_to_hlist_with, Parameters};
 pub use delim::{var_delimiter, Delimiter, RADICAL};
-pub use fonts::{Families, MathFonts};
+pub use fonts::{Families, Lost, LostChar, MathFonts};
 pub use mathml::to_mathml;
 pub use parse::{render, Error, Formula};
 pub use style::{Size, Style};

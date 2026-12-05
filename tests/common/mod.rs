@@ -25,11 +25,12 @@ pub fn put32(b: &mut [u8], at: usize, v: u32) {
 /// A font with `np` parameters, the ones in `params` set.
 ///
 /// lf counts the twelve header halfwords, the header, the 128 characters and
-/// the four metric arrays, each two words, plus the parameters.
+/// the four metric arrays -- three widths, two heights, depths and italics --
+/// plus the parameters.
 pub fn metrics(np: usize, params: &[(usize, u32)]) -> Tfm {
-    let lf = 6 + 18 + 128 + 8 + np;
+    let lf = 6 + 18 + 128 + 9 + np;
     let mut b = vec![0u8; lf * 4];
-    for (i, v) in [lf as u16, 18, 0, 127, 2, 2, 2, 2, 0, 0, 0, np as u16]
+    for (i, v) in [lf as u16, 18, 0, 127, 3, 2, 2, 2, 0, 0, 0, np as u16]
         .iter()
         .enumerate()
     {
@@ -39,11 +40,18 @@ pub fn metrics(np: usize, params: &[(usize, u32)]) -> Tfm {
     put32(&mut b, 28, 10 << 20);
     // char_info starts at 24 + 18*4 = 96.
     let char_at = 96;
+    // Every character exists -- `char_exists` wants a nonzero width index
+    // (tex.web:10837) -- with width[2], height[0], depth[0] and italic[0],
+    // all of which are zero, so a character nobody sets a metric for is
+    // zero-sized rather than absent.
+    for code in 0..128 {
+        put32(&mut b, char_at + code * 4, 0x0200_0000);
+    }
     // Character 97: width 1, height 1, depth 1, italic 1, no tag.
     put32(&mut b, char_at + 97 * 4, 0x0111_0400);
     let width_at = char_at + 128 * 4;
     put32(&mut b, width_at + 4, 0x0008_0000); // 0.5em
-    let height_at = width_at + 2 * 4;
+    let height_at = width_at + 3 * 4;
     put32(&mut b, height_at + 4, 0x000C_0000); // 0.75em
     let depth_at = height_at + 2 * 4;
     put32(&mut b, depth_at + 4, 0x0004_0000); // 0.25em

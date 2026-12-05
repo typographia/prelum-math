@@ -11,7 +11,7 @@
 //! `\text{...}` does not pay for a line breaker it never calls.
 
 use prelum_box::{Glue, HList, Node, Order, Scaled, Target};
-use prelum_font_tfm::{set_word, Piece, Tfm};
+use prelum_font::{Metrics, Piece};
 use prelum_par::{break_lines, Hyphenator, Params, Shape};
 
 /// The paragraph parameters plain.tex starts with, at `width`.
@@ -52,18 +52,18 @@ pub fn plain_params(width: Scaled) -> Params {
 /// rather than a parsed list.  A word is a run of non-space characters, and
 /// `set_word` may turn `fi` into one ligature glyph.
 #[must_use]
-pub fn set_text(text: &str, font: (u16, &Tfm)) -> Vec<Node> {
-    let (id, tfm) = font;
+pub fn set_text(text: &str, font: (u16, &dyn Metrics)) -> Vec<Node> {
+    let (id, metrics) = font;
     let mut list = Vec::new();
     let mut word: Vec<u32> = Vec::new();
     let space = Glue::new(
-        tfm.param(1).unwrap_or(0),
-        tfm.param(2).unwrap_or(0),
-        tfm.param(3).unwrap_or(0),
+        metrics.param(1).unwrap_or(0),
+        metrics.param(2).unwrap_or(0),
+        metrics.param(3).unwrap_or(0),
     );
     for ch in text.chars() {
         if ch.is_whitespace() {
-            set_word_into(&mut list, &mut word, tfm, id);
+            set_word_into(&mut list, &mut word, metrics, id);
             // A run of spaces is one space, as in TeX's text mode.
             if !matches!(list.last(), Some(Node::Glue(_))) {
                 list.push(Node::Glue(space));
@@ -72,7 +72,7 @@ pub fn set_text(text: &str, font: (u16, &Tfm)) -> Vec<Node> {
             word.push(u32::from(ch));
         }
     }
-    set_word_into(&mut list, &mut word, tfm, id);
+    set_word_into(&mut list, &mut word, metrics, id);
     // A trailing space is not glue.
     if matches!(list.last(), Some(Node::Glue(_))) {
         list.pop();
@@ -81,11 +81,11 @@ pub fn set_text(text: &str, font: (u16, &Tfm)) -> Vec<Node> {
 }
 
 /// Set one word with the font's lig/kern program and append its pieces.
-fn set_word_into(list: &mut Vec<Node>, word: &mut Vec<u32>, tfm: &Tfm, id: u16) {
+fn set_word_into(list: &mut Vec<Node>, word: &mut Vec<u32>, metrics: &dyn Metrics, id: u16) {
     if word.is_empty() {
         return;
     }
-    for piece in set_word(tfm, word, true) {
+    for piece in metrics.set_word(word, true) {
         match piece {
             Piece::Glyph { ch, info } | Piece::Ligature { ch, info, .. } => {
                 let dims = prelum_box::Dimensions::new(info.width, info.height, info.depth);
@@ -106,7 +106,7 @@ fn set_word_into(list: &mut Vec<Node>, word: &mut Vec<u32>, tfm: &Tfm, id: u16) 
 #[must_use]
 pub fn layout_text(
     text: &str,
-    font: (u16, &Tfm),
+    font: (u16, &dyn Metrics),
     params: &Params,
     hyphenator: Option<&Hyphenator<'_>>,
 ) -> Vec<HList> {

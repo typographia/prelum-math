@@ -13,14 +13,15 @@
 use prelum_box::{
     Dimensions, Glue, Glyph, HList, Node, Order, Rule, Scaled, Target, VList, MAX_DIMEN,
 };
-use prelum_font_tfm::{set_word, Piece, Tag, Tfm};
+use prelum_font::{Metrics, Piece};
+use prelum_font_tfm::Tag;
 
 use crate::atom::{
     Atom, Bar, BoxKind, CancelKind, Class, ColumnAlign, Fraction, Item, LeftRight, Limits,
     MathArray, MathBox, MathChar, Nucleus, Phantom, Radical, Script, TextPiece,
 };
 use crate::delim::{char_box, var_delimiter, Delimiter};
-use crate::fonts::MathFonts;
+use crate::fonts::{Lost, LostChar, MathFonts};
 use crate::style::{Size, Style};
 
 /// The parameters a formula reads from the interpreter's eqtb.
@@ -78,6 +79,15 @@ const INF_PENALTY: i32 = 10_000;
 /// both display and text only.  `*` is a pair that cannot occur: the first
 /// pass has already rewritten the binary operator.
 const SPACING: &[u8; 64] = b"0234000122*4000133**3**344*0400400*000000234000111*1111112341011";
+
+/// The field `fetch` would complain about.
+fn lost_char(ch: MathChar, style: Style) -> LostChar {
+    LostChar {
+        size: style.size(),
+        family: ch.family,
+        ch: ch.ch as u8,
+    }
+}
 
 /// The digit for the pair of classes `left` and `right`.
 fn digit(left: Class, right: Class) -> u8 {
@@ -449,10 +459,27 @@ fn make_ord(items: &mut Vec<Item>, at: usize, style: Style, fonts: &impl MathFon
     let Ok(p_code) = u8::try_from(p_code) else {
         return false;
     };
+    let field = LostChar {
+        size: style.size(),
+        family,
+        ch: q_code as u8,
+    };
     let Some((_, tfm)) = fonts.font(style.size(), family) else {
+        // The first pass's `fetch` is the one that meets a missing family
+        // (tex.web:14771), and it forgets the character too: the second pass
+        // must not report it again, so the nucleus becomes empty.
+        fonts.lost(Lost::Family(field));
+        if let Some(Item::Atom(atom)) = items.get_mut(at) {
+            atom.nucleus = Nucleus::Empty;
+        }
         return false;
     };
     let Some(info) = tfm.char_info(q_code) else {
+        // The same for a character the font does not have (tex.web:14229).
+        fonts.lost(Lost::Char(field));
+        if let Some(Item::Atom(atom)) = items.get_mut(at) {
+            atom.nucleus = Nucleus::Empty;
+        }
         return false;
     };
     if info.tag != Tag::Ligature {
@@ -691,11 +718,20 @@ fn append_nucleus(
         }
         Nucleus::Char(ch) => {
             let Some((id, tfm)) = fonts.font(style.size(), ch.family) else {
+                // `fetch` meets the null font: it complains and sets
+                // `math_type:=empty`, so no character node is made
+                // (tex.web:14227, 14865).
+                fonts.lost(Lost::Family(lost_char(*ch, style)));
                 return 0;
             };
             let Ok(code) = u16::try_from(ch.ch) else {
                 return 0;
             };
+            if !tfm.char_exists(code) {
+                // The font is there but not the character (tex.web:14229).
+                fonts.lost(Lost::Char(lost_char(*ch, style)));
+                return 0;
+            }
             let Some(info) = tfm.char_info(code) else {
                 return 0;
             };
@@ -1275,10 +1311,14 @@ fn make_accent(
     let (id, tfm) = match fonts.font(style.size(), accent.family) {
         Some(font) => font,
         None => {
+            // `make_math_accent`'s first `fetch` (tex.web:14509): with no
+            // accent character the whole accent is dropped and only the body
+            // is set.
+            fonts.lost(Lost::Family(lost_char(*accent, style)));
             return (
                 vec![Node::HList(nested(body, style, fonts, params))],
                 false,
-            )
+            );
         }
     };
     let Ok(code) = u16::try_from(accent.ch) else {
@@ -1287,6 +1327,15 @@ fn make_accent(
             false,
         );
     };
+    if !tfm.char_exists(code) {
+        // The font is there but not the accent character: the same, and
+        // `fetch` has already complained about it (tex.web:14230).
+        fonts.lost(Lost::Char(lost_char(*accent, style)));
+        return (
+            vec![Node::HList(nested(body, style, fonts, params))],
+            false,
+        );
+    }
     let Some(info) = tfm.char_info(code) else {
         return (
             vec![Node::HList(nested(body, style, fonts, params))],
@@ -1294,6 +1343,18 @@ fn make_accent(
         );
     };
 
+    // The body is fetched next, by @<Compute the amount of skew@>
+    // (tex.web:14547), and that fetch is the one that complains -- `clean_box`
+    // finds `math_type` empty afterwards.  Saying it here keeps the count, and
+    // the body box is left empty, which is what an empty `math_type` sets.
+    let empty: &[Item] = &[];
+    let body = match bare_char(body) {
+        Some(ch) if fonts.font(style.size(), ch.family).is_none() => {
+            fonts.lost(Lost::Family(lost_char(ch, style)));
+            empty
+        }
+        _ => body.as_slice(),
+    };
     let skew = accent_skew(atom, style, fonts);
     let mut x = nested(body, style.cramped(), fonts, params);
     let width = x.dims.width;
@@ -1302,7 +1363,7 @@ fn make_accent(
     // A larger accent is used when the font offers one no wider than the
     // body (tex.web:14534).
     let Larger { code, info } = larger_accent(tfm, code, info, width);
-    let x_height = tfm.param(4).unwrap_or(0);
+    let x_height = tfm.mathsy_param(4).unwrap_or(0);
     let mut delta = if height < x_height { height } else { x_height };
 
     // A single character with scripts is set as one box with them, so that
@@ -1350,7 +1411,7 @@ struct Larger {
 /// (tex.web:14534): a list tag names a wider accent; it is used when it is
 /// not wider than the body.
 fn larger_accent(
-    tfm: &prelum_font_tfm::Tfm,
+    tfm: &dyn Metrics,
     mut code: u16,
     mut info: prelum_font_tfm::CharInfo,
     width: Scaled,
@@ -1826,11 +1887,11 @@ fn make_text(pieces: &[TextPiece], family: u8, style: Style, fonts: &impl MathFo
 }
 
 /// Set one word with the font's lig/kern program and append its pieces.
-fn set_word_into(list: &mut Vec<Node>, word: &mut Vec<u32>, tfm: &Tfm, id: u16) {
+fn set_word_into(list: &mut Vec<Node>, word: &mut Vec<u32>, tfm: &dyn Metrics, id: u16) {
     if word.is_empty() {
         return;
     }
-    for piece in set_word(tfm, word, true) {
+    for piece in tfm.set_word(word, true) {
         match piece {
             Piece::Glyph { ch, info } | Piece::Ligature { ch, info, .. } => {
                 let dims = Dimensions::new(info.width, info.height, info.depth);
@@ -1999,7 +2060,7 @@ const BIG_OP_SPACING5: usize = 12; // mathex(13)
 pub(crate) fn symbol_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
     fonts
         .font(size, 2)
-        .and_then(|(_, tfm)| tfm.param(index))
+        .and_then(|(_, tfm)| tfm.mathsy_param(index))
         .unwrap_or(0)
 }
 
@@ -2008,7 +2069,7 @@ pub(crate) fn symbol_param(fonts: &impl MathFonts, size: Size, index: usize) -> 
 pub(crate) fn extension_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
     fonts
         .font(size, 3)
-        .and_then(|(_, tfm)| tfm.param(index))
+        .and_then(|(_, tfm)| tfm.mathex_param(index))
         .unwrap_or(0)
 }
 

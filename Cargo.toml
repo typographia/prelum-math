@@ -23,6 +23,7 @@ default = []
 text-mode = ["dep:prelum-par"]
 
 [dependencies]
-prelum-box = { git = "https://github.com/typographia/prelum-box.git", rev = "28a0696cbe95718eff11b3fc9d4d7889a4156296"  }
-prelum-font-tfm = { git = "https://github.com/typographia/prelum-font-tfm.git", rev = "0aed60076b2d5d392fd0cf9761dd387621917ad0"  }
-prelum-par = { git = "https://github.com/typographia/prelum-par.git", rev = "b06d7eca7f9ff25d10cb930674f76b4235940b42", optional = true  }
+prelum-box = { git = "https://github.com/typographia/prelum-box.git", rev = "4c487d3239d44fda5defc4669be08b6936873c40"  }
+prelum-font = { git = "https://github.com/typographia/prelum-font.git", rev = "1d41487ef1decd88d54ecfdc7f71154757ed403b"  }
+prelum-font-tfm = { git = "https://github.com/typographia/prelum-font-tfm.git", rev = "9b47770d5c20f542beee6452e962afe4ab15982a"  }
+prelum-par = { git = "https://github.com/typographia/prelum-par.git", rev = "e856c6804417056ae8489c1583fbd76d6bb35233", optional = true  }
