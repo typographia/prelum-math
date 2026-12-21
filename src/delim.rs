@@ -242,12 +242,12 @@ fn extensible_box(tfm: &dyn Metrics, id: u16, recipe: u8, height: Scaled) -> Nod
         list.push(piece(tfm, id, bottom));
     }
 
-    // The height is the topmost component's own height, not the vlist's
-    // natural height: `stack_into_box` sets it as each piece goes on.
-    let top_height = if top == 0 {
-        0
-    } else {
-        tfm.char_info(u16::from(top)).map_or(0, |info| info.height)
+    // `stack_into_box` sets the box's height from the piece it puts on top
+    // (tex.web:14008), which is the first in the visual list; the depth is
+    // what is left of the accumulated height plus depth (tex.web:14039).
+    let top_height = match list.first() {
+        Some(Node::HList(h)) => h.dims.height,
+        _ => 0,
     };
     let mut boxed = VList::packed(list, Target::Natural, MAX_DIMEN);
     boxed.dims.width = width;

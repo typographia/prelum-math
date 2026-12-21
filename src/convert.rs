@@ -265,7 +265,21 @@ fn mlist_to_hlist_measured(
             }
             // A choice was expanded into its chosen branch before the loop.
             Item::Choice { .. } => unreachable!("choices are expanded first"),
-            Item::Middle(delimiter) => middles.push((list.len(), *delimiter)),
+            // e-TeX makes `\middle` a right noad with the middle subtype
+            // (etex.ch:2612), so it spaces like a Close atom and takes no
+            // part in the measurement the delimiter size comes from.  The
+            // delimiter goes in now as a placeholder and is replaced once
+            // that size is known.
+            Item::Middle(delimiter) => {
+                if let Some(left) = previous {
+                    if let Some(glue) = space_between(left, Class::Close, style, fonts, params) {
+                        list.push(Node::Glue(glue));
+                    }
+                }
+                middles.push((list.len(), *delimiter));
+                list.push(Node::HList(HList::packed(Vec::new(), Target::Natural)));
+                previous = Some(Class::Close);
+            }
             Item::Penalty(value) => list.push(Node::Penalty(*value)),
             // A rule node is copied through; its dimensions count towards
             // max_h/max_d just as a noad's do (tex.web:14360), and it leaves
@@ -281,12 +295,11 @@ fn mlist_to_hlist_measured(
 
     if !middles.is_empty() {
         // The `\middle` delimiter is sized by the same `make_left_right`
-        // delta as the pair around it.  Positions are collected in order, so
-        // inserting from the back keeps the earlier ones where they were.
+        // delta as the pair around it, and replaces the placeholder the loop
+        // left in the list so the spacing around it stays where it was.
         let delta = delimiter_delta(max_h, max_d, list_style, fonts, params);
-        for (at, delimiter) in middles.into_iter().rev() {
-            let boxed = var_delimiter(delimiter, style, delta, fonts, params);
-            list.insert(at, boxed);
+        for (at, delimiter) in middles {
+            list[at] = var_delimiter(delimiter, style, delta, fonts, params);
         }
     }
 
@@ -2069,19 +2082,13 @@ const BIG_OP_SPACING5: usize = 12; // mathex(13)
 
 /// A math-symbol parameter: family two at `size` (tex.web:13816).
 pub(crate) fn symbol_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
-    fonts
-        .font(size, 2)
-        .and_then(|(_, tfm)| tfm.mathsy_param(index))
-        .unwrap_or(0)
+    fonts.param(size, 2, index).unwrap_or(0)
 }
 
 /// A math-extension parameter: family three at the current size
 /// (tex.web:13841).
 pub(crate) fn extension_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
-    fonts
-        .font(size, 3)
-        .and_then(|(_, tfm)| tfm.mathex_param(index))
-        .unwrap_or(0)
+    fonts.param(size, 3, index).unwrap_or(0)
 }
 
 /// `half` (tex.web:14489): `(x+1) div 2`, with TeX's floor division.
@@ -2095,7 +2102,11 @@ pub(crate) fn half(x: Scaled) -> Scaled {
 /// symbol font — family 2 — at the current size.  A slot that holds the null
 /// font has no parameters, so the unit is zero, as it is in TeX.
 fn cur_mu(style: Style, fonts: &impl MathFonts) -> Scaled {
-    symbol_param(fonts, style.size(), 5) / 18
+    // `cur_mu:=x_over_n(quad,18)`, and `x_over_n` rounds (tex.web:14087):
+    // truncating a ten-point quad's eighteenth leaves every `mu` a scaled
+    // point short.
+    let quad = symbol_param(fonts, style.size(), 5);
+    i32::try_from(xn_over_d(quad, 1, 18)).unwrap_or(Scaled::MAX)
 }
 
 /// `math_glue` (tex.web:14098): a glue in math units becomes scaled points.
@@ -2129,23 +2140,12 @@ fn mu_mult(value: Scaled, mu: Scaled) -> Scaled {
     i32::try_from(scaled).unwrap_or(Scaled::MAX)
 }
 
-/// `xn_over_d` (tex.web:2299): `x*n/d`, rounded to the nearest integer.
+/// `xn_over_d` (tex.web:2299): `x*n/d`, truncated toward zero.
 ///
-/// WEB rounds a positive product down on an exact half and a negative one
-/// away from zero, which is the same rule for both signs: round half toward
-/// minus infinity.
+/// WEB negates a negative `x`, divides the magnitude, and negates the
+/// quotient, so a negative result truncates toward zero as well.  It is not
+/// rounded: `cur_mu` and every mu conversion depend on the truncation, and
+/// rounding them leaves the totals a scaled point off the reference.
 fn xn_over_d(x: Scaled, n: Scaled, d: Scaled) -> i64 {
-    let product = i64::from(x) * i64::from(n);
-    let divisor = i64::from(d);
-    let magnitude = product.abs();
-    let mut quotient = magnitude / divisor;
-    if 2 * (magnitude % divisor) > divisor || (product < 0 && 2 * (magnitude % divisor) == divisor)
-    {
-        quotient += 1;
-    }
-    if product < 0 {
-        -quotient
-    } else {
-        quotient
-    }
+    (i64::from(x) * i64::from(n)) / i64::from(d)
 }

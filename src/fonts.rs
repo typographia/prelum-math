@@ -5,6 +5,7 @@
 //! `\scriptscriptfont` fill in the interpreter (tex.web:4745).  A caller
 //! that has no eqtb supplies its own table through [`MathFonts`].
 
+use prelum_box::Scaled;
 use prelum_font::Metrics;
 
 use crate::style::Size;
@@ -59,6 +60,19 @@ pub trait MathFonts {
     /// once per field, because TeX clears `math_type` after complaining and
     /// the field is not looked at again.
     fn lost(&self, _lost: Lost) {}
+
+    /// One font parameter of `family`'s font at `size`, as
+    /// `\fontdimen<index+1>` reads it.
+    ///
+    /// The default reads the metrics, which is right for a TFM nobody has
+    /// assigned to.  A caller with an eqtb overrides it: `\fontdimen` writes
+    /// the font definition, not the metric file, and TeX takes the axis
+    /// height and the extension parameters from that definition
+    /// (tex.web:13968, 13834).
+    fn param(&self, size: Size, family: u8, index: usize) -> Option<Scaled> {
+        self.font(size, family)
+            .and_then(|(_, metrics)| metrics.param(index))
+    }
 
     /// The font `\text` sets its characters in, at `size`.
     ///
