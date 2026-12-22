@@ -7,6 +7,7 @@
 
 use prelum_box::Scaled;
 use prelum_font::Metrics;
+use prelum_input::Digest;
 
 use crate::style::Size;
 
@@ -106,6 +107,16 @@ pub trait MathFonts {
     fn skew_char(&self, _size: Size, _family: u8) -> i32 {
         -1
     }
+
+    /// A digest identifying the complete font/metrics snapshot this provider
+    /// answers from, for pure layout memoisation.
+    ///
+    /// Returning `None` (the default) means the provider is opaque: memoised
+    /// layout falls back to an uncached cold run unless the caller supplies a
+    /// context digest through [`crate::MathMemo::layout_with_context`].
+    fn cache_key(&self) -> Option<Digest> {
+        None
+    }
 }
 
 /// One slot of a size table: a font identifier and its metrics.
@@ -183,5 +194,9 @@ impl<T: MathFonts + ?Sized> MathFonts for &T {
 
     fn lost(&self, lost: Lost) {
         (**self).lost(lost);
+    }
+
+    fn cache_key(&self) -> Option<Digest> {
+        (**self).cache_key()
     }
 }
