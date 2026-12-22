@@ -1002,7 +1002,11 @@ impl Parser<'_> {
                 let body = self.fraction_field("the body of a radical")?;
                 Ok(Some(Item::Atom(Atom::new(
                     Class::Ord,
-                    Nucleus::Radical(Radical { body, index }),
+                    Nucleus::Radical(Radical {
+                        body,
+                        index,
+                        sign: crate::delim::RADICAL,
+                    }),
                 ))))
             }
             "root" => {
@@ -1016,6 +1020,7 @@ impl Parser<'_> {
                     Nucleus::Radical(Radical {
                         body,
                         index: Some(index),
+                        sign: crate::delim::RADICAL,
                     }),
                 ))))
             }
@@ -1092,7 +1097,12 @@ impl Parser<'_> {
                 let body = vec![self.argument("the body of an accent")?];
                 Ok(Some(Item::Atom(Atom::new(
                     Class::Ord,
-                    Nucleus::Accent { accent, body },
+                    Nucleus::Accent {
+                        accent,
+                        body,
+                        bottom: false,
+                        fixed: false,
+                    },
                 ))))
             }
             "overbrace" | "underbrace" => {
@@ -1929,9 +1939,19 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
             Nucleus::SideSet { pre, post, base },
         ))])),
         // `x^\hat{y}` is one field whose only item is the accented body.
-        Nucleus::Accent { accent, body } => Ok(Script::List(vec![Item::Atom(Atom::new(
+        Nucleus::Accent {
+            accent,
+            body,
+            bottom,
+            fixed,
+        } => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Ord,
-            Nucleus::Accent { accent, body },
+            Nucleus::Accent {
+                accent,
+                body,
+                bottom,
+                fixed,
+            },
         ))])),
         // `x^\frac{1}{2}` is one field whose only item is the fraction.
         Nucleus::Fraction(fraction) => Ok(Script::List(vec![Item::Atom(Atom::new(

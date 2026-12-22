@@ -268,7 +268,16 @@ pub fn var_delimiter(
             let Some(info) = tfm.char_info(glyph) else {
                 return Node::HList(null_delimiter(params));
             };
-            Node::HList(char_box(id, glyph, info))
+            // A native glyph box takes its width from the advance, not from
+            // the advance plus the italic correction: `var_delimiter` builds
+            // the box from the glyph node's own metrics (xetex.web:17178).
+            let dims = Dimensions::new(info.width, info.height, info.depth);
+            Node::HList(HList {
+                list: vec![Node::Glyph(Glyph::new(id, u32::from(glyph), dims))],
+                dims,
+                shift: 0,
+                setting: GlueSetting::NORMAL,
+            })
         }
         Some(Found::OtfAssembly {
             id,

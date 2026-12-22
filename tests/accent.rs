@@ -207,7 +207,7 @@ fn rule_success_an_accent_is_read_as_a_nucleus() {
         panic!("one atom");
     };
     assert_eq!(atom.class, Class::Ord);
-    let Nucleus::Accent { accent, body } = &atom.nucleus else {
+    let Nucleus::Accent { accent, body, .. } = &atom.nucleus else {
         panic!("the nucleus is an accent");
     };
     assert_eq!(*accent, prelum_math::MathChar::new(0, 0x5E));

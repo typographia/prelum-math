@@ -1595,7 +1595,9 @@ fn make_radical(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> Node {
-    let math_rule = math_constant(fonts, style.size(), crate::delim::RADICAL.small.family, 51);
+    let sign_spec = radical.sign;
+    let sign_family = sign_spec.small.family;
+    let math_rule = math_constant(fonts, style.size(), sign_family, 51);
     let rule = math_rule.unwrap_or_else(|| extension_param(fonts, style.size(), RULE_THICKNESS));
     let x = clean_box_items(&radical.body, style.cramped(), fonts, params);
     let x_dims = x.dims();
@@ -1609,20 +1611,14 @@ fn make_radical(
         } else {
             49 // radicalVerticalGap
         };
-        math_constant(
-            fonts,
-            style.size(),
-            crate::delim::RADICAL.small.family,
-            index,
-        )
-        .unwrap_or(0)
+        math_constant(fonts, style.size(), sign_family, index).unwrap_or(0)
     } else if style.code() < Style::Text.code() {
         rule + x_height.abs() / 4
     } else {
         rule + rule.abs() / 4
     };
     let mut sign = crate::delim::var_delimiter(
-        crate::delim::RADICAL,
+        sign_spec,
         style,
         x_dims.height + x_dims.depth + clearance + rule,
         fonts,
@@ -1642,13 +1638,8 @@ fn make_radical(
     }
     sign.set_shift(-(x_dims.height + clearance));
     let extra_ascender = if math_rule.is_some() {
-        math_constant(
-            fonts,
-            style.size(),
-            crate::delim::RADICAL.small.family,
-            OT_RADICAL_EXTRA_ASCENDER,
-        )
-        .unwrap_or(sign.dims().height)
+        math_constant(fonts, style.size(), sign_family, OT_RADICAL_EXTRA_ASCENDER)
+            .unwrap_or(sign.dims().height)
     } else {
         sign.dims().height
     };
@@ -1662,7 +1653,7 @@ fn make_radical(
 
     let mut index_box = clean_box_items(index, Style::ScriptScript, fonts, params);
     let radical_ot = fonts
-        .font(style.size(), crate::delim::RADICAL.small.family)
+        .font(style.size(), sign_family)
         .map(|(_, tfm)| tfm)
         .filter(|tfm| tfm.has_math());
     if radical_ot.is_some() {
@@ -1782,7 +1773,13 @@ fn make_accent(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> (Vec<Node>, bool) {
-    let Nucleus::Accent { accent, body } = &atom.nucleus else {
+    let Nucleus::Accent {
+        accent,
+        body,
+        bottom,
+        fixed,
+    } = &atom.nucleus
+    else {
         return (Vec::new(), false);
     };
     let (id, tfm) = match fonts.font(style.size(), accent.family) {
@@ -1795,30 +1792,29 @@ fn make_accent(
             return (vec![Node::HList(nested(body, style, fonts, params))], false);
         }
     };
-    let Ok(legacy_code) = u16::try_from(accent.ch) else {
-        return (vec![Node::HList(nested(body, style, fonts, params))], false);
-    };
     let resolved = if tfm.has_math() {
-        accent.wide_accent_candidates().and_then(|scalars| {
-            scalars
-                .iter()
-                .find_map(|&scalar| {
-                    tfm.math_glyph(scalar)
-                        .filter(|&glyph| glyph != 0 && tfm.char_info(glyph).is_some())
-                        .or_else(|| {
-                            u16::try_from(scalar)
-                                .ok()
-                                .filter(|&glyph| glyph != 0 && tfm.char_info(glyph).is_some())
-                        })
-                })
-                .and_then(|glyph| tfm.char_info(glyph).map(|info| (glyph, info)))
-        })
+        accent
+            .wide_accent_candidates()
+            .and_then(|scalars| {
+                scalars
+                    .iter()
+                    .find_map(|&scalar| resolve_math_accent(tfm, scalar))
+            })
+            .or_else(|| resolve_math_accent(tfm, accent.ch))
     } else {
         None
     };
     let (code, info) = if let Some((glyph, info)) = resolved {
         (glyph, info)
+    } else if tfm.has_math() {
+        // A native math font keys its glyphs by id through the cmap: a
+        // scalar it cannot map is a missing character, not a legacy code.
+        fonts.lost(Lost::Char(lost_char(*accent, style)));
+        return (vec![Node::HList(nested(body, style, fonts, params))], false);
     } else {
+        let Ok(legacy_code) = u16::try_from(accent.ch) else {
+            return (vec![Node::HList(nested(body, style, fonts, params))], false);
+        };
         if !tfm.char_exists(legacy_code) {
             // The font is there but not the accent character: the same, and
             // `fetch` has already complained about it (tex.web:14230).
@@ -1850,9 +1846,15 @@ fn make_accent(
 
     let math_accent = tfm.has_math() || tfm.math_constant(6).is_some();
     // A larger accent is used when the font offers one no wider than the
-    // body (tex.web:14534; xetex.web:17870 for a native math font).
+    // body (tex.web:14534; xetex.web:17870 for a native math font), unless
+    // `fixed` asked for the glyph itself.
     let mut accent_attachment = 0;
-    let mut accent_box = if math_accent {
+    let mut accent_box = if *fixed {
+        if math_accent {
+            accent_attachment = top_accent_attachment(code, tfm, info);
+        }
+        Node::HList(char_box(id, code, info))
+    } else if math_accent {
         match ot_larger_accent(id, tfm, code, info, width) {
             OtAccent::Glyph { code, info } => {
                 accent_attachment = top_accent_attachment(code, tfm, info);
@@ -1867,8 +1869,25 @@ fn make_accent(
         let Larger { code, info } = larger_accent(tfm, code, info, width);
         Node::HList(char_box(id, code, info))
     };
+    if math_accent {
+        if let Some(dims) = any_box_dims_mut(&mut accent_box) {
+            if *bottom {
+                if dims.height < 0 {
+                    dims.height = 0;
+                }
+            } else if dims.depth < 0 {
+                dims.depth = 0;
+            }
+        }
+    }
     let x_height = tfm.mathsy_param(4).unwrap_or(0);
-    let mut delta = if height < x_height { height } else { x_height };
+    let mut delta = if *bottom {
+        0
+    } else if height < x_height {
+        height
+    } else {
+        x_height
+    };
 
     // A single character with scripts is set as one box with them, so that
     // the accent is placed over the scripts too (tex.web:14568).
@@ -1889,7 +1908,13 @@ fn make_accent(
         }
     }
 
-    let shift = if math_accent {
+    let shift = if *bottom {
+        if math_accent {
+            half(width) - accent_attachment
+        } else {
+            half(width - accent_box.dims().width)
+        }
+    } else if math_accent {
         let body_attachment = bare_char(body).map_or_else(
             || half(width),
             |base| {
@@ -1914,14 +1939,45 @@ fn make_accent(
         dims.width = 0;
     }
     let body_width = x.dims.width;
-    let list = vec![accent_box, Node::Kern(-delta), Node::HList(x)];
-    let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
+    let mut v = if *bottom {
+        let body_height = x.dims.height;
+        let list = vec![Node::HList(x), accent_box];
+        let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
+        let total = v.dims.height + v.dims.depth;
+        v.dims = Dimensions::new(body_width, body_height, total - body_height);
+        v
+    } else {
+        let list = vec![accent_box, Node::Kern(-delta), Node::HList(x)];
+        let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
+        v.dims.width = body_width;
+        if v.dims.height < height {
+            v.list.insert(0, Node::Kern(height - v.dims.height));
+            v.dims.height = height;
+        }
+        v
+    };
     v.dims.width = body_width;
-    if v.dims.height < height {
-        v.list.insert(0, Node::Kern(height - v.dims.height));
-        v.dims.height = height;
-    }
     (vec![Node::VList(v)], consumed)
+}
+
+/// Resolve an accent scalar through a native math font's cmap, falling back
+/// to the code as a glyph slot when the metrics have no cmap.
+fn resolve_math_accent(tfm: &dyn Metrics, scalar: u32) -> Option<(u16, prelum_font_tfm::CharInfo)> {
+    match tfm.math_glyph(scalar) {
+        Some(glyph) => {
+            if glyph == 0 {
+                return None;
+            }
+            tfm.char_info(glyph).map(|info| (glyph, info))
+        }
+        None => {
+            let glyph = u16::try_from(scalar).ok()?;
+            if glyph == 0 {
+                return None;
+            }
+            tfm.char_info(glyph).map(|info| (glyph, info))
+        }
+    }
 }
 
 /// The accent and its metrics after the list-tag walk.

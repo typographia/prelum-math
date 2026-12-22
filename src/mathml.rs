@@ -218,8 +218,17 @@ fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
         Nucleus::SideSet { pre, post, base } => {
             write_sideset(out, pre, post, base, style);
         }
-        Nucleus::Accent { accent, body } => {
-            out.push_str("<mover accent=\"true\">");
+        Nucleus::Accent {
+            accent,
+            body,
+            bottom,
+            ..
+        } => {
+            if *bottom {
+                out.push_str("<munder accentunder=\"true\">");
+            } else {
+                out.push_str("<mover accent=\"true\">");
+            }
             let mut inner = style;
             write_row(out, body, &mut inner);
             if let Some(scalars) = accent.wide_accent_candidates() {
@@ -227,7 +236,7 @@ fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
             } else {
                 write_char(out, *accent, Class::Ord);
             }
-            out.push_str("</mover>");
+            out.push_str(if *bottom { "</munder>" } else { "</mover>" });
         }
         Nucleus::Boxed(body) => {
             out.push_str("<menclose notation=\"box\">");

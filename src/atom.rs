@@ -136,6 +136,12 @@ pub enum Nucleus {
         accent: MathChar,
         /// The body the accent covers.
         body: Vec<Item>,
+        /// Whether the accent is placed below the body (`bottom` in
+        /// `\Umathaccent`).
+        bottom: bool,
+        /// Whether the accent keeps its glyph instead of growing
+        /// (`fixed` in `\Umathaccent`).
+        fixed: bool,
     },
     /// `\boxed{x}` and `\fbox{x}`: the body inside a frame, with the
     /// padding and border width KaTeX's enclose uses (3pt and 0.4pt).
@@ -288,13 +294,30 @@ pub struct Radical {
     /// The index of `\root`, set at script_script style to the left of the
     /// sign (plain.tex:1018).
     pub index: Option<Vec<Item>>,
+    /// The radical sign: the legacy `\radical` delimiter by default, or the
+    /// family and scalar `\Uradical` names.
+    pub sign: Delimiter,
 }
 
 impl Radical {
     /// The square root of `body`, with no index.
     #[must_use]
     pub fn new(body: Vec<Item>) -> Radical {
-        Radical { body, index: None }
+        Radical {
+            body,
+            index: None,
+            sign: crate::delim::RADICAL,
+        }
+    }
+
+    /// A radical with an explicit sign delimiter.
+    #[must_use]
+    pub fn with_sign(body: Vec<Item>, sign: Delimiter) -> Radical {
+        Radical {
+            body,
+            index: None,
+            sign,
+        }
     }
 }
 

@@ -304,6 +304,22 @@ fn an_opentype_delimiter_builds_its_assembly() {
 }
 
 #[test]
+fn an_opentype_delimiter_width_excludes_the_italic_correction() {
+    let mut font = MockFont::new();
+    font.params.insert(21, 100);
+    font.cmap.insert(0x28, 10);
+    font.glyphs.insert(10, info(400, 300, 200, 50));
+    let fonts = families(&font);
+    let delimiter = Delimiter::new(MathChar::new(0, 0x28), MathChar::new(0, 0));
+    let boxed = var_delimiter(delimiter, Style::Text, 100, &fonts, &Parameters::PLAIN);
+    assert_eq!(
+        boxed.dims().width,
+        400,
+        "native delimiter width is the advance"
+    );
+}
+
+#[test]
 fn an_opentype_operator_uses_its_display_variant() {
     let mut font = MockFont::new();
     font.params.insert(21, 100);
@@ -414,6 +430,8 @@ fn an_opentype_accent_uses_the_top_accent_attachments() {
         Nucleus::Accent {
             accent: MathChar::new(0, 20),
             body: vec![Item::Atom(base)],
+            bottom: false,
+            fixed: false,
         },
     );
     let nodes = mlist_to_hlist(
@@ -442,6 +460,166 @@ fn an_opentype_accent_uses_the_top_accent_attachments() {
     assert_eq!(
         accent_box.shift, 250,
         "body attachment 300 minus accent attachment 50"
+    );
+}
+
+#[test]
+fn an_opentype_u_math_accent_resolves_scalar_fixed_and_bottom() {
+    let mut font = MockFont::new();
+    font.params.insert(4, 200);
+    font.constants.insert(6, 450);
+    font.cmap.insert(0x0302, 20);
+    font.glyphs.insert(10, info(400, 300, 0, 0));
+    font.top_accent.insert(10, 300);
+    font.glyphs.insert(20, info(100, 100, 0, 0));
+    font.top_accent.insert(20, 100);
+    font.glyphs.insert(21, info(300, 100, 0, 0));
+    font.top_accent.insert(21, 50);
+    font.variants.insert(
+        20,
+        vec![
+            MathVariant {
+                glyph: 20,
+                advance: 100,
+            },
+            MathVariant {
+                glyph: 21,
+                advance: 300,
+            },
+        ],
+    );
+    let fonts = families(&font);
+    let base = Atom::new(Class::Ord, Nucleus::Char(MathChar::new(0, 10)));
+    let accent_atom = |fixed, bottom| {
+        Atom::new(
+            Class::Ord,
+            Nucleus::Accent {
+                accent: MathChar::new(0, 0x0302),
+                body: vec![Item::Atom(base.clone())],
+                bottom,
+                fixed,
+            },
+        )
+    };
+
+    // A scalar is resolved through the native cmap and grows from its MATH
+    // horizontal variants when not fixed.
+    let grown = mlist_to_hlist(
+        &[Item::Atom(accent_atom(false, false))],
+        Style::Text,
+        &fonts,
+        &Parameters::PLAIN,
+    )
+    .list;
+    assert_eq!(first_glyph(&grown[0]), Some(21));
+
+    let fixed = mlist_to_hlist(
+        &[Item::Atom(accent_atom(true, false))],
+        Style::Text,
+        &fonts,
+        &Parameters::PLAIN,
+    )
+    .list;
+    let Node::VList(v) = &fixed[0] else {
+        panic!("the fixed accent is a vlist");
+    };
+    let accent_box = v
+        .list
+        .iter()
+        .find_map(|node| match node {
+            Node::HList(h) if first_glyph(node) == Some(20) => Some(h),
+            _ => None,
+        })
+        .expect("the accent box is in the vlist");
+    assert_eq!(first_glyph(&Node::HList(accent_box.clone())), Some(20));
+    assert_eq!(accent_box.dims.width, 0);
+    assert_eq!(
+        accent_box.shift, 200,
+        "body attachment 300 minus accent 100"
+    );
+
+    let bottom = mlist_to_hlist(
+        &[Item::Atom(accent_atom(true, true))],
+        Style::Text,
+        &fonts,
+        &Parameters::PLAIN,
+    )
+    .list;
+    let Node::VList(v) = &bottom[0] else {
+        panic!("the bottom accent is a vlist");
+    };
+    assert_eq!(first_glyph(&v.list[0]), Some(10), "body first");
+    let accent_box = match v.list.last() {
+        Some(Node::HList(h)) => h,
+        other => panic!("the accent box is last: {other:?}"),
+    };
+    assert_eq!(first_glyph(&Node::HList(accent_box.clone())), Some(20));
+    assert_eq!(accent_box.shift, 100, "half the 400-wide body minus 100");
+    assert_eq!(v.dims.height, 300, "the body keeps its height");
+    assert_eq!(v.dims.depth, 100, "the accent adds its height as depth");
+    assert_eq!(v.dims.width, 400);
+
+    let mathml = prelum_math::to_mathml(&[Item::Atom(accent_atom(true, true))], false);
+    assert!(mathml.contains("<munder accentunder=\"true\">"), "{mathml}");
+}
+
+#[test]
+fn a_radical_sign_family_selects_its_math_constants_and_glyph() {
+    let mut sign_font = MockFont::new();
+    sign_font.params.insert(21, 100);
+    sign_font.constants.insert(49, 100); // RadicalVerticalGap
+    sign_font.constants.insert(50, 150); // RadicalDisplayStyleVerticalGap
+    sign_font.constants.insert(51, 40); // RadicalRuleThickness
+    sign_font.constants.insert(52, 70); // RadicalExtraAscender
+    sign_font.cmap.insert(0x221A, 50);
+    sign_font.glyphs.insert(30, info(120, 60, 20, 0));
+    sign_font.glyphs.insert(50, info(300, 100, 50, 0));
+    sign_font.glyphs.insert(51, info(300, 150, 50, 0));
+    sign_font.variants.insert(
+        50,
+        vec![
+            MathVariant {
+                glyph: 50,
+                advance: 100,
+            },
+            MathVariant {
+                glyph: 51,
+                advance: 200,
+            },
+        ],
+    );
+    let mut fallback = MockFont::new();
+    fallback.params.insert(21, 100);
+    fallback.constants.insert(52, 999); // must not be read
+    let mut fonts = Families::new();
+    for (size, id) in [(Size::Text, 1), (Size::Script, 2), (Size::ScriptScript, 3)] {
+        fonts.set(size, 0, id, &sign_font);
+        fonts.set(size, 2, id + 10, &fallback);
+    }
+    let body = vec![Item::Atom(Atom::new(
+        Class::Ord,
+        Nucleus::Char(MathChar::new(0, 30)),
+    ))];
+    let atom = Atom::new(
+        Class::Ord,
+        Nucleus::Radical(Radical {
+            body,
+            index: None,
+            sign: Delimiter::new(MathChar::new(0, 0x221A), MathChar::new(0, 0)),
+        }),
+    );
+    let nodes = mlist_to_hlist(&[Item::Atom(atom)], Style::Text, &fonts, &Parameters::PLAIN).list;
+    let Node::HList(radical) = &nodes[0] else {
+        panic!("the radical is a box");
+    };
+    assert_eq!(first_glyph(&radical.list[0]), Some(51));
+    let Some(Node::VList(over)) = radical.list.get(1) else {
+        panic!("the radical has an overbar box");
+    };
+    assert_eq!(
+        over.list[0],
+        Node::Kern(70),
+        "RadicalExtraAscender from family 0"
     );
 }
 
@@ -662,6 +840,8 @@ fn an_opentype_accent_uses_a_horizontal_assembly_when_variants_end() {
         Nucleus::Accent {
             accent: MathChar::new(0, 20),
             body: vec![Item::Atom(base)],
+            bottom: false,
+            fixed: false,
         },
     );
     let nodes = mlist_to_hlist(
@@ -949,6 +1129,7 @@ fn radical_with_index(font: &MockFont) -> prelum_box::HList {
         Nucleus::Radical(Radical {
             body: Vec::new(),
             index: Some(index),
+            sign: prelum_math::RADICAL,
         }),
     );
     let nodes = mlist_to_hlist(&[Item::Atom(atom)], Style::Text, &fonts, &Parameters::PLAIN).list;
