@@ -42,8 +42,9 @@ mod symbols;
 pub mod text;
 
 pub use atom::{
-    ArrayKind, Atom, Bar, BoxKind, CancelKind, Class, ColumnAlign, Fraction, Item, LeftRight,
-    Limits, MathArray, MathBox, MathChar, Nucleus, Phantom, Radical, Script, TextPiece,
+    ArrayKind, ArrowAccent, Atom, Bar, BoxKind, CancelKind, Class, ColumnAlign, Fraction,
+    FractionAlign, Item, LeftRight, Limits, MathArray, MathBox, MathChar, Nucleus, Phantom,
+    Radical, Script, TextPiece, WideAccentKind,
 };
 pub use convert::{mlist_to_hlist, mlist_to_hlist_with, Parameters};
 pub use delim::{var_delimiter, Delimiter, RADICAL};

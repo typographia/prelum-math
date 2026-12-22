@@ -5,7 +5,7 @@
 
 mod common;
 
-use prelum_box::Node;
+use prelum_box::{is_running, Node};
 use prelum_math::{
     mlist_to_hlist, Atom, Class, Families, Formula, Item, Nucleus, Parameters, Size, Style,
 };
@@ -52,7 +52,11 @@ fn rule_success_an_overline_puts_a_rule_over_the_body() {
     };
     assert_eq!(v.list.len(), 4, "a kern, the rule, a kern and the body");
     assert_eq!(kerns(&v.list), vec![20_480, 61_440]);
-    assert!(matches!(v.list.get(1), Some(Node::Rule(_))));
+    let Some(Node::Rule(rule)) = v.list.get(1) else {
+        panic!("the rule is over the body");
+    };
+    assert_eq!(rule.dims.height, 20_480);
+    assert!(is_running(rule.dims.width), "the rule takes the box width");
     assert_eq!(v.dims.width, 409_600);
     assert_eq!(v.dims.height, 593_920);
     assert_eq!(v.dims.depth, 163_840);
@@ -66,7 +70,11 @@ fn rule_success_an_underline_puts_a_rule_under_the_body() {
     };
     assert_eq!(v.list.len(), 3, "the body, a kern and the rule");
     assert_eq!(kerns(&v.list), vec![61_440]);
-    assert!(matches!(v.list.get(2), Some(Node::Rule(_))));
+    let Some(Node::Rule(rule)) = v.list.get(2) else {
+        panic!("the rule is under the body");
+    };
+    assert_eq!(rule.dims.height, 20_480);
+    assert!(is_running(rule.dims.width), "the rule takes the box width");
     assert_eq!(v.dims.width, 409_600);
     assert_eq!(v.dims.height, 491_520, "the body's own height");
     assert_eq!(v.dims.depth, 266_240);

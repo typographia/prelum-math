@@ -31,8 +31,9 @@ use core::fmt;
 use prelum_box::{Glue, HList, Scaled};
 
 use crate::atom::{
-    ArrayKind, Atom, Bar, BoxKind, CancelKind, Class, Fraction, Item, LeftRight, Limits, MathArray,
-    MathBox, MathChar, Nucleus, Phantom, Radical, Script, TextPiece,
+    ArrayKind, ArrowAccent, Atom, Bar, BoxKind, CancelKind, Class, Fraction, FractionAlign, Item,
+    LeftRight, Limits, MathArray, MathBox, MathChar, Nucleus, Phantom, Radical, Script, TextPiece,
+    WideAccentKind,
 };
 use crate::convert::{mlist_to_hlist, Parameters};
 use crate::delim::Delimiter;
@@ -222,6 +223,8 @@ enum Terminator {
     Right,
     /// The `]` that closes a root index.
     Bracket,
+    /// The `]` that closes an optional label.
+    Label,
     /// The `\of` that closes a `\root`'s index.
     Of,
     /// A `\\` that ends one line of a `\substack`, or its closing brace.
@@ -259,6 +262,10 @@ impl Parser<'_> {
                         what: "the index of a radical",
                         at: self.at,
                     }),
+                    Terminator::Label => Err(Error::Unclosed {
+                        what: "an optional label",
+                        at: self.at,
+                    }),
                     Terminator::Of => Err(Error::Unclosed {
                         what: "\\root",
                         at: self.at,
@@ -278,7 +285,7 @@ impl Parser<'_> {
                 self.family = family;
                 return Ok(items);
             }
-            if terminator == Terminator::Bracket && byte == b']' {
+            if matches!(terminator, Terminator::Bracket | Terminator::Label) && byte == b']' {
                 self.at += 1;
                 self.family = family;
                 return Ok(items);
@@ -348,6 +355,32 @@ impl Parser<'_> {
                     items.push(Item::Atom(Atom::new(Class::Ord, Nucleus::Empty)));
                     self.scripts(&mut items)?;
                 }
+                // An apostrophe is a superscript prime, as `\prime` is; a
+                // run of them makes a run of prime atoms.
+                b'\'' => {
+                    let start = self.at;
+                    let mut primes = Vec::new();
+                    while self.peek() == Some(b'\'') {
+                        self.at += 1;
+                        primes.push(Item::Atom(Atom::new(
+                            Class::Ord,
+                            Nucleus::Char(MathChar::new(2, 0x30)),
+                        )));
+                    }
+                    if !matches!(items.last(), Some(Item::Atom(_))) {
+                        items.push(Item::Atom(Atom::new(Class::Ord, Nucleus::Empty)));
+                    }
+                    let Some(Item::Atom(atom)) = items.last_mut() else {
+                        unreachable!("the last item was made an atom");
+                    };
+                    if atom.sup.is_some() {
+                        return Err(Error::DoubleScript {
+                            which: "superscript",
+                            at: start,
+                        });
+                    }
+                    atom.sup = Some(Script::List(primes));
+                }
                 b'&' => {
                     return Err(Error::Unsupported {
                         what: "an alignment tab outside an environment",
@@ -377,6 +410,7 @@ impl Parser<'_> {
                                 bar: spec.bar,
                                 left: spec.left,
                                 right: spec.right,
+                                align: FractionAlign::Center,
                             })),
                         ))]);
                     }
@@ -864,9 +898,25 @@ impl Parser<'_> {
             "mkern" => self.mu_dimension("a mu kern").map(Item::MuKern).map(Some),
             "kern" => self.dimension("a kern").map(Item::Kern).map(Some),
             "nonscript" => Ok(Some(Item::NonScript)),
-            "frac" => self.fraction(Bar::Default, None).map(Some),
-            "dfrac" => self.fraction(Bar::Default, Some(Style::Display)).map(Some),
-            "tfrac" => self.fraction(Bar::Default, Some(Style::Text)).map(Some),
+            "frac" => self
+                .fraction(Bar::Default, None, FractionAlign::Center)
+                .map(Some),
+            "dfrac" => self
+                .fraction(Bar::Default, Some(Style::Display), FractionAlign::Center)
+                .map(Some),
+            "tfrac" => self
+                .fraction(Bar::Default, Some(Style::Text), FractionAlign::Center)
+                .map(Some),
+            "cfrac" => self.cfrac().map(Some),
+            "xrightarrow" | "xleftarrow" => {
+                let arrow = if name == "xrightarrow" {
+                    ArrowAccent::Right
+                } else {
+                    ArrowAccent::Left
+                };
+                self.xarrow(arrow).map(Some)
+            }
+            "sideset" => self.sideset().map(Some),
             "operatorname" => {
                 // `\operatorname{sin}` is an op whose body is text;
                 // `\operatorname*` stacks its scripts like a limit
@@ -1045,6 +1095,57 @@ impl Parser<'_> {
                     Nucleus::Accent { accent, body },
                 ))))
             }
+            "overbrace" | "underbrace" => {
+                let body = vec![self.argument("the body of a brace")?];
+                let nucleus = if name == "overbrace" {
+                    Nucleus::OverBrace(body)
+                } else {
+                    Nucleus::UnderBrace(body)
+                };
+                let mut atom = Atom::new(Class::Op, nucleus);
+                atom.limits = Limits::Always;
+                Ok(Some(Item::Atom(atom)))
+            }
+            "overrightarrow"
+            | "overleftarrow"
+            | "overleftrightarrow"
+            | "underrightarrow"
+            | "underleftarrow"
+            | "underleftrightarrow" => {
+                let item = self.non_empty_argument("the body of an arrow")?;
+                let (arrow, under) = match name {
+                    "overrightarrow" => (ArrowAccent::Right, false),
+                    "overleftarrow" => (ArrowAccent::Left, false),
+                    "overleftrightarrow" => (ArrowAccent::LeftRight, false),
+                    "underrightarrow" => (ArrowAccent::Right, true),
+                    "underleftarrow" => (ArrowAccent::Left, true),
+                    "underleftrightarrow" => (ArrowAccent::LeftRight, true),
+                    _ => unreachable!("the match arm lists the arrows"),
+                };
+                let body = vec![item];
+                let nucleus = if under {
+                    Nucleus::UnderArrow { arrow, body }
+                } else {
+                    Nucleus::OverArrow { arrow, body }
+                };
+                Ok(Some(Item::Atom(Atom::new(Class::Ord, nucleus))))
+            }
+            "widecheck" | "widebreve" | "wideoverbar" | "widebar" | "overbar" => {
+                let item = self.non_empty_argument("the body of a wide accent")?;
+                let accent = match name {
+                    "widecheck" => WideAccentKind::Check,
+                    "widebreve" => WideAccentKind::Breve,
+                    "wideoverbar" | "widebar" | "overbar" => WideAccentKind::Overbar,
+                    _ => unreachable!("the match arm lists the wide accents"),
+                };
+                Ok(Some(Item::Atom(Atom::new(
+                    Class::Ord,
+                    Nucleus::WideAccent {
+                        accent,
+                        body: vec![item],
+                    },
+                ))))
+            }
             // A limit control only means something after an operator, which
             // the list loop has already handled; here it is out of place.
             "limits" | "nolimits" => Err(Error::Unsupported {
@@ -1115,18 +1216,44 @@ impl Parser<'_> {
         }
     }
 
+    /// Like [`Self::argument`], but an empty braced group is rejected.
+    fn non_empty_argument(&mut self, what: &'static str) -> Result<Item, Error> {
+        let at = self.at;
+        let item = self.argument(what)?;
+        let empty = match &item {
+            Item::Atom(atom) => match &atom.nucleus {
+                Nucleus::List(items) => items.is_empty(),
+                Nucleus::Empty => true,
+                _ => false,
+            },
+            _ => false,
+        };
+        if empty {
+            Err(Error::MissingArgument { what, at })
+        } else {
+            Ok(item)
+        }
+    }
+
     /// `\frac`, `\dfrac` and `\tfrac`: two fields and a default bar.
     ///
     /// LaTeX defines `\frac` as `{\begingroup#1\endgroup\over#2}`, so the
     /// result is a group holding an inner fraction.  That is why `\frac`
     /// takes no space beside its neighbours, and why `\dfrac` can set the
     /// group's style.
-    fn fraction(&mut self, bar: Bar, style: Option<Style>) -> Result<Item, Error> {
+    fn fraction(
+        &mut self,
+        bar: Bar,
+        style: Option<Style>,
+        align: FractionAlign,
+    ) -> Result<Item, Error> {
         let numerator = self.fraction_field("a numerator")?;
         let denominator = self.fraction_field("a denominator")?;
+        let mut fraction = Fraction::new(numerator, denominator, bar);
+        fraction.align = align;
         let fraction = Item::Atom(Atom::new(
             Class::Inner,
-            Nucleus::Fraction(Box::new(Fraction::new(numerator, denominator, bar))),
+            Nucleus::Fraction(Box::new(fraction)),
         ));
         let mut items = Vec::new();
         if let Some(style) = style {
@@ -1134,6 +1261,95 @@ impl Parser<'_> {
         }
         items.push(fraction);
         Ok(Item::Atom(Atom::new(Class::Ord, Nucleus::List(items))))
+    }
+
+    /// `\cfrac[l|c|r]{num}{den}`: a display-style fraction whose numerator
+    /// and denominator may be aligned.
+    fn cfrac(&mut self) -> Result<Item, Error> {
+        self.space();
+        let align = if self.peek() == Some(b'[') {
+            self.at += 1;
+            self.space();
+            let at = self.at;
+            let align = match self.peek() {
+                Some(b'l') => FractionAlign::Left,
+                Some(b'c') => FractionAlign::Center,
+                Some(b'r') => FractionAlign::Right,
+                Some(b']') => {
+                    self.at += 1;
+                    return self.fraction(
+                        Bar::Default,
+                        Some(Style::Display),
+                        FractionAlign::Center,
+                    );
+                }
+                _ => {
+                    return Err(Error::Unsupported {
+                        what: "an alignment for \\cfrac",
+                        at,
+                    });
+                }
+            };
+            self.at += 1;
+            self.space();
+            if self.peek() != Some(b']') {
+                return Err(Error::Unclosed {
+                    what: "the alignment of \\cfrac",
+                    at: self.at,
+                });
+            }
+            self.at += 1;
+            align
+        } else {
+            FractionAlign::Center
+        };
+        self.fraction(Bar::Default, Some(Style::Display), align)
+    }
+
+    /// `\xrightarrow[below]{above}` / `\xleftarrow[below]{above}`.
+    fn xarrow(&mut self, arrow: ArrowAccent) -> Result<Item, Error> {
+        let below = self.optional_label()?.unwrap_or_default();
+        let above = self.fraction_field("the above label of an x-arrow")?;
+        Ok(Item::Atom(Atom::new(
+            Class::Rel,
+            Nucleus::XArrow {
+                arrow,
+                above,
+                below,
+            },
+        )))
+    }
+
+    /// An optional `[...]` label after a command.
+    fn optional_label(&mut self) -> Result<Option<Vec<Item>>, Error> {
+        self.space();
+        if self.peek() != Some(b'[') {
+            return Ok(None);
+        }
+        self.at += 1;
+        Ok(Some(self.list(Terminator::Label)?))
+    }
+
+    /// `\sideset{pre}{post}{op}`: pre- and post-scripts beside an operator.
+    fn sideset(&mut self) -> Result<Item, Error> {
+        let pre = self.braced_field("the pre-scripts of \\sideset")?;
+        let post = self.braced_field("the post-scripts of \\sideset")?;
+        let base = self.fraction_field("the base of \\sideset")?;
+        Ok(Item::Atom(Atom::new(
+            Class::Op,
+            Nucleus::SideSet { pre, post, base },
+        )))
+    }
+
+    /// A required braced math list argument.
+    fn braced_field(&mut self, what: &'static str) -> Result<Vec<Item>, Error> {
+        self.space();
+        let at = self.at;
+        if self.peek() != Some(b'{') {
+            return Err(Error::MissingArgument { what, at });
+        }
+        self.at += 1;
+        self.list(Terminator::Brace)
     }
 
     /// `\binom{n}{k}`: `\genfrac()(){0pt}{}` (LaTeX's definition).
@@ -1170,6 +1386,7 @@ impl Parser<'_> {
             bar,
             left,
             right,
+            align: FractionAlign::Center,
         };
         let mut items = Vec::new();
         if let Some(style) = style {
@@ -1675,6 +1892,42 @@ fn field_of(item: Item, at: usize) -> Result<Script, Error> {
             Class::Ord,
             Nucleus::Under(body),
         ))])),
+        Nucleus::OverBrace(body) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::OverBrace(body),
+        ))])),
+        Nucleus::UnderBrace(body) => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::UnderBrace(body),
+        ))])),
+        Nucleus::OverArrow { arrow, body } => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::OverArrow { arrow, body },
+        ))])),
+        Nucleus::UnderArrow { arrow, body } => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::UnderArrow { arrow, body },
+        ))])),
+        Nucleus::WideAccent { accent, body } => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::WideAccent { accent, body },
+        ))])),
+        Nucleus::XArrow {
+            arrow,
+            above,
+            below,
+        } => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Ord,
+            Nucleus::XArrow {
+                arrow,
+                above,
+                below,
+            },
+        ))])),
+        Nucleus::SideSet { pre, post, base } => Ok(Script::List(vec![Item::Atom(Atom::new(
+            Class::Op,
+            Nucleus::SideSet { pre, post, base },
+        ))])),
         // `x^\hat{y}` is one field whose only item is the accented body.
         Nucleus::Accent { accent, body } => Ok(Script::List(vec![Item::Atom(Atom::new(
             Class::Ord,
@@ -1877,6 +2130,7 @@ fn command_code(name: &str) -> Option<u16> {
 /// A Markdown author may write `α` instead of `\alpha`; the character is read
 /// as the command so that both spellings set the same glyph.
 pub(crate) const UNICODE: &[(char, &str)] = &[
+    ('′', "prime"),
     ('α', "alpha"),
     ('β', "beta"),
     ('γ', "gamma"),

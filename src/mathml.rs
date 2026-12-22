@@ -16,8 +16,8 @@ use core::fmt::Write;
 use prelum_box::Node;
 
 use crate::atom::{
-    ArrayKind, Atom, Bar, CancelKind, Class, Fraction, Item, Limits, MathChar, Nucleus, Phantom,
-    Radical, Script, TextPiece,
+    ArrayKind, ArrowAccent, Atom, Bar, CancelKind, Class, Fraction, FractionAlign, Item, Limits,
+    MathChar, Nucleus, Phantom, Radical, Script, TextPiece,
 };
 use crate::delim::Delimiter;
 use crate::parse::UNICODE;
@@ -173,11 +173,60 @@ fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
             write_row(out, body, &mut inner);
             out.push_str("</menclose>");
         }
+        Nucleus::OverBrace(body) => {
+            out.push_str("<mover accent=\"true\">");
+            let mut inner = style;
+            write_row(out, body, &mut inner);
+            write_stretchy(out, 0x23DE);
+            out.push_str("</mover>");
+        }
+        Nucleus::UnderBrace(body) => {
+            out.push_str("<munder accentunder=\"true\">");
+            let mut inner = style;
+            write_row(out, body, &mut inner);
+            write_stretchy(out, 0x23DF);
+            out.push_str("</munder>");
+        }
+        Nucleus::OverArrow { arrow, body } => {
+            out.push_str("<mover accent=\"true\">");
+            let mut inner = style;
+            write_row(out, body, &mut inner);
+            write_stretchy(out, arrow.scalar(false));
+            out.push_str("</mover>");
+        }
+        Nucleus::UnderArrow { arrow, body } => {
+            out.push_str("<munder accentunder=\"true\">");
+            let mut inner = style;
+            write_row(out, body, &mut inner);
+            write_stretchy(out, arrow.scalar(true));
+            out.push_str("</munder>");
+        }
+        Nucleus::WideAccent { accent, body } => {
+            out.push_str("<mover accent=\"true\">");
+            let mut inner = style;
+            write_row(out, body, &mut inner);
+            write_stretchy(out, accent.scalar());
+            out.push_str("</mover>");
+        }
+        Nucleus::XArrow {
+            arrow,
+            above,
+            below,
+        } => {
+            write_x_arrow(out, *arrow, above, below, style);
+        }
+        Nucleus::SideSet { pre, post, base } => {
+            write_sideset(out, pre, post, base, style);
+        }
         Nucleus::Accent { accent, body } => {
             out.push_str("<mover accent=\"true\">");
             let mut inner = style;
             write_row(out, body, &mut inner);
-            write_char(out, *accent, Class::Ord);
+            if let Some(scalars) = accent.wide_accent_candidates() {
+                write_stretchy(out, scalars[0]);
+            } else {
+                write_char(out, *accent, Class::Ord);
+            }
             out.push_str("</mover>");
         }
         Nucleus::Boxed(body) => {
@@ -275,21 +324,104 @@ fn write_nucleus(out: &mut String, atom: &Atom, style: Style) {
     }
 }
 
+fn write_x_arrow(
+    out: &mut String,
+    arrow: ArrowAccent,
+    above: &[Item],
+    below: &[Item],
+    style: Style,
+) {
+    let has_above = !above.is_empty();
+    let has_below = !below.is_empty();
+    let tag = match (has_above, has_below) {
+        (false, false) => {
+            write_stretchy(out, arrow.relation_scalar());
+            return;
+        }
+        (true, false) => "mover",
+        (false, true) => "munder",
+        (true, true) => "munderover",
+    };
+    let _ = write!(out, "<{tag}>");
+    write_stretchy(out, arrow.relation_scalar());
+    if has_below {
+        let mut inner = style;
+        write_row(out, below, &mut inner);
+    }
+    if has_above {
+        let mut inner = style;
+        write_row(out, above, &mut inner);
+    }
+    let _ = write!(out, "</{tag}>");
+}
+
+/// The scripts of a sideset argument when it is a single scripted empty atom,
+/// as `_a^b` or `^a` parses.
+fn side_scripts(items: &[Item]) -> Option<(Option<&Script>, Option<&Script>)> {
+    if items.is_empty() {
+        return Some((None, None));
+    }
+    let [Item::Atom(atom)] = items else {
+        return None;
+    };
+    if atom.class != Class::Ord || !matches!(atom.nucleus, Nucleus::Empty) {
+        return None;
+    }
+    Some((atom.sub.as_ref(), atom.sup.as_ref()))
+}
+
+fn write_optional_script(out: &mut String, script: Option<&Script>, style: Style) {
+    match script {
+        Some(script) => write_script(out, script, style),
+        None => out.push_str("<none/>"),
+    }
+}
+
+fn write_sideset(out: &mut String, pre: &[Item], post: &[Item], base: &[Item], style: Style) {
+    if let (Some((pre_sub, pre_sup)), Some((post_sub, post_sup))) =
+        (side_scripts(pre), side_scripts(post))
+    {
+        out.push_str("<mmultiscripts>");
+        let mut inner = style;
+        write_row(out, base, &mut inner);
+        write_optional_script(out, post_sub, style);
+        write_optional_script(out, post_sup, style);
+        out.push_str("<mprescripts/>");
+        write_optional_script(out, pre_sub, style);
+        write_optional_script(out, pre_sup, style);
+        out.push_str("</mmultiscripts>");
+        return;
+    }
+    out.push_str("<mrow>");
+    if !pre.is_empty() {
+        let mut inner = style;
+        write_row(out, pre, &mut inner);
+    }
+    let mut inner = style;
+    write_row(out, base, &mut inner);
+    if !post.is_empty() {
+        let mut inner = style;
+        write_row(out, post, &mut inner);
+    }
+    out.push_str("</mrow>");
+}
+
 fn write_fraction(out: &mut String, fraction: &Fraction, style: Style) {
     let delimited = !is_null(fraction.left) || !is_null(fraction.right);
     if delimited {
         out.push_str("<mrow>");
         write_delimiter(out, fraction.left, Class::Open, true);
     }
-    let _ = write!(
-        out,
-        "<mfrac{}>",
-        if fraction.bar == Bar::None {
-            " linethickness=\"0\""
-        } else {
-            ""
-        }
-    );
+    let mut attrs = String::new();
+    if fraction.bar == Bar::None {
+        attrs.push_str(" linethickness=\"0\"");
+    }
+    match fraction.align {
+        FractionAlign::Left => attrs.push_str(" numalign=\"left\" denomalign=\"left\""),
+        FractionAlign::Right => attrs.push_str(" numalign=\"right\" denomalign=\"right\""),
+        FractionAlign::Center => {}
+    }
+    let _ = write!(out, "<mfrac{attrs}>");
     let mut numerator = style.num();
     write_row(out, &fraction.numerator, &mut numerator);
     let mut denominator = style.denom();
@@ -349,6 +481,12 @@ fn variant(family: u8) -> &'static str {
 fn is_null(delimiter: Delimiter) -> bool {
     let null = |ch: MathChar| ch.family == 0 && ch.ch == 0;
     null(delimiter.small) && null(delimiter.large)
+}
+
+fn write_stretchy(out: &mut String, scalar: u32) {
+    out.push_str("<mo stretchy=\"true\">");
+    push_char(out, char::from_u32(scalar).unwrap_or('?'));
+    out.push_str("</mo>");
 }
 
 fn write_char(out: &mut String, ch: MathChar, class: Class) {

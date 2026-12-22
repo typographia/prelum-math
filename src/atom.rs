@@ -52,6 +52,17 @@ impl MathChar {
     pub const fn new(family: u8, ch: u32) -> MathChar {
         MathChar { family, ch }
     }
+
+    /// The Unicode accent glyph candidates for the legacy `\widehat` and
+    /// `\widetilde` characters, when this is one of them.
+    #[must_use]
+    pub(crate) const fn wide_accent_candidates(self) -> Option<&'static [u32]> {
+        match (self.family, self.ch) {
+            (3, 0x62) => Some(&[0x0302, 0x02C6]),
+            (3, 0x65) => Some(&[0x0303, 0x02DC]),
+            _ => None,
+        }
+    }
 }
 
 /// What an atom is made of (tex.web:13505).
@@ -73,6 +84,51 @@ pub enum Nucleus {
     Over(Vec<Item>),
     /// `\underline`: the body with a rule under it (tex.web:14442).
     Under(Vec<Item>),
+    /// `\overbrace{...}`: a stretchy horizontal brace over the body.
+    OverBrace(Vec<Item>),
+    /// `\underbrace{...}`: a stretchy horizontal brace under the body.
+    UnderBrace(Vec<Item>),
+    /// `\overrightarrow`/`\overleftarrow`/`\overleftrightarrow`.
+    OverArrow {
+        /// The arrow direction.
+        arrow: ArrowAccent,
+        /// The body under the arrow.
+        body: Vec<Item>,
+    },
+    /// `\underrightarrow`/`\underleftarrow`/`\underleftrightarrow`.
+    UnderArrow {
+        /// The arrow direction.
+        arrow: ArrowAccent,
+        /// The body over the arrow.
+        body: Vec<Item>,
+    },
+    /// `\widecheck` and other stretchy non-arrow top accents.
+    WideAccent {
+        /// The accent kind.
+        accent: WideAccentKind,
+        /// The body under the accent.
+        body: Vec<Item>,
+    },
+    /// `\xrightarrow`/`\xleftarrow`: an extensible relation arrow with
+    /// optional labels above and below it.
+    XArrow {
+        /// The arrow direction.
+        arrow: ArrowAccent,
+        /// The label above the arrow; empty when no label was written.
+        above: Vec<Item>,
+        /// The label below the arrow; empty when no label was written.
+        below: Vec<Item>,
+    },
+    /// `\sideset{pre}{post}{op}`: pre- and post-scripts kept beside a large
+    /// operator instead of above and below it.
+    SideSet {
+        /// The scripts before the operator.
+        pre: Vec<Item>,
+        /// The scripts after the operator.
+        post: Vec<Item>,
+        /// The operator or base expression.
+        base: Vec<Item>,
+    },
     /// A `\mathaccent` over its body: the accent character and the list it
     /// covers (tex.web:14498).
     Accent {
@@ -127,6 +183,101 @@ pub enum Nucleus {
     VCenter(Node),
     /// Nothing: `{}` in a formula.
     Empty,
+}
+
+/// The direction of an extensible arrow accent.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArrowAccent {
+    /// A right-pointing arrow.
+    Right,
+    /// A left-pointing arrow.
+    Left,
+    /// A double-headed left-right arrow.
+    LeftRight,
+}
+
+impl ArrowAccent {
+    /// The Unicode scalar the MathML output uses.
+    #[must_use]
+    pub const fn scalar(self, under: bool) -> u32 {
+        match (self, under) {
+            (ArrowAccent::Right, false) => 0x20D7,
+            (ArrowAccent::Left, false) => 0x20D6,
+            (ArrowAccent::LeftRight, false) => 0x20E1,
+            (ArrowAccent::Right, true) => 0x2192,
+            (ArrowAccent::Left, true) => 0x2190,
+            (ArrowAccent::LeftRight, true) => 0x2194,
+        }
+    }
+
+    /// The glyph candidates in resolution order, preferring combining
+    /// arrows and falling back to base arrow glyphs.
+    #[must_use]
+    pub const fn candidates(self, under: bool) -> &'static [u32] {
+        match (self, under) {
+            (ArrowAccent::Right, false) => &[0x20D7, 0x2192],
+            (ArrowAccent::Left, false) => &[0x20D6, 0x2190],
+            (ArrowAccent::LeftRight, false) => &[0x20E1, 0x2194],
+            (ArrowAccent::Right, true) => &[0x20EF, 0x2192],
+            (ArrowAccent::Left, true) => &[0x20EE, 0x2190],
+            (ArrowAccent::LeftRight, true) => &[0x034D, 0x2194],
+        }
+    }
+
+    /// The base arrow scalar used by a relation arrow such as
+    /// `\xrightarrow`.
+    #[must_use]
+    pub const fn relation_scalar(self) -> u32 {
+        match self {
+            ArrowAccent::Right => 0x2192,
+            ArrowAccent::Left => 0x2190,
+            ArrowAccent::LeftRight => 0x2194,
+        }
+    }
+
+    /// Glyph candidates for a relation arrow, preferring the base arrow face
+    /// and falling back to its combining accent glyph.
+    #[must_use]
+    pub const fn relation_candidates(self) -> &'static [u32] {
+        match self {
+            ArrowAccent::Right => &[0x2192, 0x20D7],
+            ArrowAccent::Left => &[0x2190, 0x20D6],
+            ArrowAccent::LeftRight => &[0x2194, 0x20E1],
+        }
+    }
+}
+
+/// The stretchy top accents built from combining caron/breve/macron glyphs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WideAccentKind {
+    /// `\widecheck`: combining caron, then spacing caron.
+    Check,
+    /// `\widebreve`: combining breve, then spacing breve.
+    Breve,
+    /// `\wideoverbar`: combining overline, then spacing macron.
+    Overbar,
+}
+
+impl WideAccentKind {
+    /// The MathML/primary Unicode scalar.
+    #[must_use]
+    pub const fn scalar(self) -> u32 {
+        match self {
+            WideAccentKind::Check => 0x030C,
+            WideAccentKind::Breve => 0x0306,
+            WideAccentKind::Overbar => 0x0305,
+        }
+    }
+
+    /// The glyph lexicographic candidates for the font.
+    #[must_use]
+    pub const fn scalars(self) -> &'static [u32] {
+        match self {
+            WideAccentKind::Check => &[0x030C, 0x02C7],
+            WideAccentKind::Breve => &[0x0306, 0x02D8],
+            WideAccentKind::Overbar => &[0x0305, 0x00AF],
+        }
+    }
 }
 
 /// A radical: the body under a sign, and the index of `\root n \of`.
@@ -328,6 +479,18 @@ pub enum Bar {
     Thickness(Scaled),
 }
 
+/// How a fraction's numerator and denominator line up within its width.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum FractionAlign {
+    /// Centered, the ordinary fraction layout.
+    #[default]
+    Center,
+    /// Flush left: `\cfrac[l]`.
+    Left,
+    /// Flush right: `\cfrac[r]`.
+    Right,
+}
+
 /// A fraction: the numerator, the denominator and the line between them.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Fraction {
@@ -341,6 +504,8 @@ pub struct Fraction {
     pub left: Delimiter,
     /// The delimiter on the right.
     pub right: Delimiter,
+    /// How the halves line up within the fraction's width.
+    pub align: FractionAlign,
 }
 
 impl Fraction {
@@ -353,6 +518,7 @@ impl Fraction {
             bar,
             left: Delimiter::NULL,
             right: Delimiter::NULL,
+            align: FractionAlign::Center,
         }
     }
 }

@@ -10,8 +10,7 @@
 use prelum_box::{Glue, Node};
 use prelum_font_tfm::Tfm;
 use prelum_math::{
-    mlist_to_hlist_with, Atom, Class, Families, Item, MathChar, Nucleus,
-    Parameters, Size, Style,
+    mlist_to_hlist_with, Atom, Class, Families, Item, MathChar, Nucleus, Parameters, Size, Style,
 };
 
 pub fn put16(b: &mut [u8], at: usize, v: u16) {

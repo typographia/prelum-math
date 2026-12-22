@@ -178,6 +178,26 @@ fn rule_success_an_accent_takes_the_scripts_of_a_bare_character() {
 }
 
 #[test]
+fn rule_success_an_accent_script_stays_an_unwrapped_vlist() {
+    let bare = set(r"\hat a", Style::Text);
+    let Some(Node::VList(bare_box)) = bare.first() else {
+        panic!("the accent is a vlist");
+    };
+    let nodes = set(r"x^{\hat a}", Style::Text);
+    assert_eq!(nodes.len(), 2, "the x and its superscript: {nodes:?}");
+    let Some(Node::VList(script)) = nodes.last() else {
+        panic!("clean_box unwraps the single unshifted accent vlist");
+    };
+    assert_eq!(
+        script.dims.width,
+        bare_box.dims.width + Parameters::PLAIN.script_space
+    );
+    assert_eq!(script.dims.height, bare_box.dims.height);
+    assert_eq!(script.list.len(), 3, "the accent, a kern and the body");
+    assert!(matches!(script.list.first(), Some(Node::HList(_))));
+}
+
+#[test]
 fn rule_success_an_accent_is_read_as_a_nucleus() {
     let items = Formula::parse(r"\hat{a}")
         .expect("the formula parses")

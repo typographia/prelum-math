@@ -8,8 +8,10 @@
 //! tried only when no small variant is tall enough.  A character with an
 //! extensible recipe is built from its parts instead of being used as it is.
 
-use prelum_box::{Dimensions, Glyph, HList, Node, Scaled, Target, VList, MAX_DIMEN};
-use prelum_font::Metrics;
+use prelum_box::{
+    setting, Dimensions, Glue, GlueSetting, Glyph, HList, Node, Scaled, Target, VList, MAX_DIMEN,
+};
+use prelum_font::{MathAssembly, MathDirection, Metrics};
 use prelum_font_tfm::{CharInfo, Tag};
 
 use crate::atom::MathChar;
@@ -53,6 +55,50 @@ impl Default for Delimiter {
 /// code's two families say.
 pub const RADICAL: Delimiter = Delimiter::new(MathChar::new(2, 0x70), MathChar::new(3, 0x70));
 
+/// A candidate the delimiter search settled on.
+enum Found {
+    /// A legacy TFM character code.
+    Tfm {
+        id: u16,
+        size: Size,
+        family: u8,
+        code: u16,
+    },
+    /// An OpenType glyph id chosen from the MATH variants table or the
+    /// character's own metrics.
+    OtfGlyph {
+        id: u16,
+        size: Size,
+        family: u8,
+        glyph: u16,
+    },
+    /// An OpenType glyph whose MATH assembly is built to the requested size.
+    OtfAssembly {
+        id: u16,
+        size: Size,
+        family: u8,
+        base: u16,
+    },
+}
+
+/// One font unit count of `tfm` as scaled points.
+pub(crate) fn scaled_units(tfm: &dyn Metrics, units: i32) -> Scaled {
+    prelum_font::scale_units(units, tfm.size(), tfm.units_per_em())
+}
+
+/// One OpenType MATH constant of `family` at `size`, when the family's font
+/// has a MATH table.
+pub(crate) fn math_constant(
+    fonts: &impl MathFonts,
+    size: Size,
+    family: u8,
+    index: usize,
+) -> Option<Scaled> {
+    fonts
+        .font(size, family)
+        .and_then(|(_, tfm)| tfm.math_constant(index))
+}
+
 /// `var_delimiter` (tex.web:13906): a box holding the smallest variant of
 /// `delimiter` whose height plus depth is at least `height`.
 ///
@@ -65,7 +111,7 @@ pub fn var_delimiter(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> Node {
-    let mut found: Option<(u16, Size, u8, u16)> = None;
+    let mut found: Option<Found> = None;
     let mut tallest = 0;
 
     // The small variant is tried first, then the large one; each is looked
@@ -84,6 +130,71 @@ pub fn var_delimiter(
             let Some((id, tfm)) = fonts.font(*size, family) else {
                 continue;
             };
+            if let Some(base) = tfm.math_glyph(ch) {
+                let mut local_best = base;
+                let mut local_height = 0;
+                let mut reached = false;
+                if let Some(variants) = tfm.math_variants(base, MathDirection::Vertical) {
+                    for variant in variants {
+                        let advance = scaled_units(tfm, variant.advance);
+                        if advance > local_height {
+                            local_height = advance;
+                            local_best = variant.glyph;
+                            if advance >= height {
+                                reached = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if reached {
+                    found = Some(Found::OtfGlyph {
+                        id,
+                        size: *size,
+                        family,
+                        glyph: local_best,
+                    });
+                    break 'search;
+                }
+                if let Some(assembly) = tfm.math_assembly(base, MathDirection::Vertical) {
+                    if !assembly.parts.is_empty() {
+                        found = Some(Found::OtfAssembly {
+                            id,
+                            size: *size,
+                            family,
+                            base,
+                        });
+                        break 'search;
+                    }
+                }
+                if local_height > 0 {
+                    if local_height > tallest {
+                        tallest = local_height;
+                        found = Some(Found::OtfGlyph {
+                            id,
+                            size: *size,
+                            family,
+                            glyph: local_best,
+                        });
+                    }
+                } else if let Some(info) = tfm.char_info(base) {
+                    let size_of = info.height + info.depth;
+                    if size_of > tallest {
+                        tallest = size_of;
+                        found = Some(Found::OtfGlyph {
+                            id,
+                            size: *size,
+                            family,
+                            glyph: base,
+                        });
+                    }
+                    if size_of >= height {
+                        break 'search;
+                    }
+                }
+                continue;
+            }
+
             let mut code = u16::try_from(ch).unwrap_or(0);
             // A character code is a byte, so a list can name at most 256
             // variants; the bound keeps a font that points at itself from
@@ -95,13 +206,23 @@ pub fn var_delimiter(
                 // An extensible character is always good enough: it can be
                 // built as tall as the caller asks.
                 if info.tag == Tag::Extensible {
-                    found = Some((id, *size, family, code));
+                    found = Some(Found::Tfm {
+                        id,
+                        size: *size,
+                        family,
+                        code,
+                    });
                     break 'search;
                 }
                 let size_of = info.height + info.depth;
                 if size_of > tallest {
                     tallest = size_of;
-                    found = Some((id, *size, family, code));
+                    found = Some(Found::Tfm {
+                        id,
+                        size: *size,
+                        family,
+                        code,
+                    });
                 }
                 if size_of >= height {
                     break 'search;
@@ -117,7 +238,12 @@ pub fn var_delimiter(
     }
 
     let mut boxed = match found {
-        Some((id, size, family, code)) => {
+        Some(Found::Tfm {
+            id,
+            size,
+            family,
+            code,
+        }) => {
             let Some((_, tfm)) = fonts.font(size, family) else {
                 return Node::HList(null_delimiter(params));
             };
@@ -130,6 +256,37 @@ pub fn var_delimiter(
                 Node::HList(char_box(id, code, info))
             }
         }
+        Some(Found::OtfGlyph {
+            id,
+            size,
+            family,
+            glyph,
+        }) => {
+            let Some((_, tfm)) = fonts.font(size, family) else {
+                return Node::HList(null_delimiter(params));
+            };
+            let Some(info) = tfm.char_info(glyph) else {
+                return Node::HList(null_delimiter(params));
+            };
+            Node::HList(char_box(id, glyph, info))
+        }
+        Some(Found::OtfAssembly {
+            id,
+            size,
+            family,
+            base,
+        }) => {
+            let Some((_, tfm)) = fonts.font(size, family) else {
+                return Node::HList(null_delimiter(params));
+            };
+            let Some(assembly) = tfm.math_assembly(base, MathDirection::Vertical) else {
+                return Node::HList(null_delimiter(params));
+            };
+            match otf_assembly_box(id, tfm, assembly, height, MathDirection::Vertical) {
+                Some(node) => node,
+                None => return Node::HList(null_delimiter(params)),
+            }
+        }
         None => Node::HList(null_delimiter(params)),
     };
 
@@ -138,6 +295,180 @@ pub fn var_delimiter(
     let dims = boxed.dims();
     boxed.set_shift(half(dims.height - dims.depth) - axis);
     boxed
+}
+
+/// Build an OpenType MATH assembly for `tfm`'s glyph assembly in
+/// `direction` (xetex.web:17034, `build_opentype_assembly`).
+///
+/// A vertical assembly's table parts run bottom to top, so the resulting
+/// vlist is reversed into visual top-to-bottom order.  A horizontal
+/// assembly is an hlist in table order.  Its overlap glues stretch up to
+/// the requested size but no farther than the connector limits allow.
+pub(crate) fn otf_assembly_box(
+    id: u16,
+    tfm: &dyn Metrics,
+    assembly: &MathAssembly,
+    target: Scaled,
+    direction: MathDirection,
+) -> Option<Node> {
+    struct Part {
+        glyph: u16,
+        start: i64,
+        end: i64,
+        full: i64,
+        extender: bool,
+    }
+    let parts: Vec<Part> = assembly
+        .parts
+        .iter()
+        .map(|part| Part {
+            glyph: part.glyph,
+            start: i64::from(scaled_units(tfm, part.start_connector)),
+            end: i64::from(scaled_units(tfm, part.end_connector)),
+            full: i64::from(scaled_units(tfm, part.full_advance)),
+            extender: part.extender,
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let min_o = i64::from(scaled_units(tfm, tfm.math_min_connector_overlap()));
+    let target = i64::from(target);
+
+    let mut n: i32 = -1;
+    let mut no_extenders = true;
+    let mut previous_s_max: Option<i64> = None;
+    loop {
+        n += 1;
+        let mut s_max: i64 = 0;
+        let mut prev_o: i64 = 0;
+        for part in &parts {
+            if part.extender {
+                no_extenders = false;
+            }
+            let copies = if part.extender { i64::from(n) } else { 1 };
+            for _ in 0..copies {
+                let mut o = part.start;
+                if min_o < o {
+                    o = min_o;
+                }
+                if prev_o < o {
+                    o = prev_o;
+                }
+                s_max += part.full - o;
+                prev_o = part.end;
+            }
+        }
+        if s_max >= target || no_extenders {
+            break;
+        }
+        if previous_s_max.is_some_and(|previous| s_max <= previous) || n >= 65_536 {
+            break;
+        }
+        previous_s_max = Some(s_max);
+    }
+
+    let mut pushed = Vec::new();
+    let mut prev_o: i64 = 0;
+    for part in &parts {
+        let copies = if part.extender {
+            usize::try_from(n.max(0)).unwrap_or(0)
+        } else {
+            1
+        };
+        for _ in 0..copies {
+            let mut o = part.start;
+            if prev_o < o {
+                o = prev_o;
+            }
+            let maximum_overlap = o;
+            if min_o < o {
+                o = min_o;
+            }
+            if maximum_overlap > 0 {
+                let width = Scaled::try_from(-maximum_overlap).unwrap_or(Scaled::MIN);
+                let stretch = Scaled::try_from(maximum_overlap - o).unwrap_or(Scaled::MAX);
+                pushed.push(Node::Glue(Glue::new(width, stretch, 0)));
+            }
+            let info = tfm.char_info(part.glyph)?;
+            if direction == MathDirection::Horizontal {
+                let dims = Dimensions::new(info.width, info.height, info.depth);
+                pushed.push(Node::Glyph(Glyph::new(id, u32::from(part.glyph), dims)));
+            } else {
+                pushed.push(Node::HList(char_box(id, part.glyph, info)));
+            }
+            prev_o = part.end;
+        }
+    }
+    let clamp = |value: i64| -> Scaled {
+        Scaled::try_from(value).unwrap_or(if value < 0 { Scaled::MIN } else { Scaled::MAX })
+    };
+
+    if direction == MathDirection::Horizontal {
+        let mut natural: i64 = 0;
+        let mut stretch: i64 = 0;
+        let mut height: i64 = 0;
+        let mut depth: i64 = 0;
+        for node in &pushed {
+            match node {
+                Node::Glyph(glyph) => {
+                    natural += i64::from(glyph.dims.width);
+                    height = height.max(i64::from(glyph.dims.height));
+                    depth = depth.max(i64::from(glyph.dims.depth));
+                }
+                Node::Glue(glue) => {
+                    natural += i64::from(glue.width);
+                    stretch += i64::from(glue.stretch);
+                }
+                _ => {}
+            }
+        }
+        let (width, glue_setting) = if target > natural && stretch > 0 {
+            let excess = (target - natural).min(stretch);
+            let setting = setting(excess, [stretch, 0, 0, 0], [0; 4]);
+            (natural + excess, setting)
+        } else {
+            (natural, GlueSetting::NORMAL)
+        };
+        return Some(Node::HList(HList {
+            list: pushed,
+            dims: Dimensions::new(clamp(width), clamp(height), clamp(depth)),
+            shift: 0,
+            setting: glue_setting,
+        }));
+    }
+
+    pushed.reverse();
+
+    let mut natural: i64 = 0;
+    let mut stretch: i64 = 0;
+    let mut width: Scaled = 0;
+    for node in &pushed {
+        match node {
+            Node::HList(h) => {
+                natural += i64::from(h.dims.height) + i64::from(h.dims.depth);
+                width = width.max(h.dims.width);
+            }
+            Node::Glue(glue) => {
+                natural += i64::from(glue.width);
+                stretch += i64::from(glue.stretch);
+            }
+            _ => {}
+        }
+    }
+    let (height, glue_setting) = if target > natural && stretch > 0 {
+        let excess = (target - natural).min(stretch);
+        let setting = setting(excess, [stretch, 0, 0, 0], [0; 4]);
+        (natural + excess, setting)
+    } else {
+        (natural, GlueSetting::NORMAL)
+    };
+    Some(Node::VList(VList {
+        list: pushed,
+        dims: Dimensions::new(width, clamp(height), 0),
+        shift: 0,
+        setting: glue_setting,
+    }))
 }
 
 /// The sizes to search, from `size` down to text (tex.web:13942).
@@ -159,13 +490,16 @@ fn null_delimiter(params: &Parameters) -> HList {
 /// `char_box` (tex.web:13980): one character, with its italic correction in
 /// the width.
 pub(crate) fn char_box(id: u16, code: u16, info: CharInfo) -> HList {
+    // TeX's `char_box` (tex.web:13981) sets the box dimensions straight from
+    // the font metrics: the height or depth is negative if the character's is,
+    // unlike `hpack`, which starts its totals at zero.
     let dims = Dimensions::new(info.width, info.height, info.depth);
-    let mut boxed = HList::packed(
-        vec![Node::Glyph(Glyph::new(id, u32::from(code), dims))],
-        Target::Natural,
-    );
-    boxed.dims.width = info.width + info.italic;
-    boxed
+    HList {
+        list: vec![Node::Glyph(Glyph::new(id, u32::from(code), dims))],
+        dims: Dimensions::new(info.width + info.italic, info.height, info.depth),
+        shift: 0,
+        setting: GlueSetting::NORMAL,
+    }
 }
 
 /// One character of an extensible recipe, in a box of its own.

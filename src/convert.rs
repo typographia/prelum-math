@@ -11,16 +11,18 @@
 //! space the table asks for and turning every nucleus into nodes.
 
 use prelum_box::{
-    Dimensions, Glue, Glyph, HList, Node, Order, Rule, Scaled, Target, VList, MAX_DIMEN,
+    Dimensions, Glue, Glyph, HList, Node, Order, Rule, Scaled, Target, VList, MAX_DIMEN, NULL_DIMEN,
 };
-use prelum_font::{Metrics, Piece};
+use prelum_font::{MathDirection, MathKernSide, Metrics, Piece};
 use prelum_font_tfm::Tag;
 
 use crate::atom::{
-    Atom, Bar, BoxKind, CancelKind, Class, ColumnAlign, Fraction, Item, LeftRight, Limits,
-    MathArray, MathBox, MathChar, Nucleus, Phantom, Radical, Script, TextPiece,
+    Atom, Bar, BoxKind, CancelKind, Class, ColumnAlign, Fraction, FractionAlign, Item, LeftRight,
+    Limits, MathArray, MathBox, MathChar, Nucleus, Phantom, Radical, Script, TextPiece,
 };
-use crate::delim::{char_box, var_delimiter, Delimiter};
+use crate::delim::{
+    char_box, math_constant, otf_assembly_box, scaled_units, var_delimiter, Delimiter,
+};
 use crate::fonts::{Lost, LostChar, MathFonts};
 use crate::style::{Size, Style};
 
@@ -279,6 +281,7 @@ fn mlist_to_hlist_measured(
                 middles.push((list.len(), *delimiter));
                 list.push(Node::HList(HList::packed(Vec::new(), Target::Natural)));
                 previous = Some(Class::Close);
+                style = list_style;
             }
             Item::Penalty(value) => list.push(Node::Penalty(*value)),
             // A rule node is copied through; its dimensions count towards
@@ -299,7 +302,7 @@ fn mlist_to_hlist_measured(
         // left in the list so the spacing around it stays where it was.
         let delta = delimiter_delta(max_h, max_d, list_style, fonts, params);
         for (at, delimiter) in middles {
-            list[at] = var_delimiter(delimiter, style, delta, fonts, params);
+            list[at] = var_delimiter(delimiter, list_style, delta, fonts, params);
         }
     }
 
@@ -314,6 +317,7 @@ fn mlist_to_hlist_measured(
 /// branch is spliced in place, so a style command inside it applies to the
 /// rest of the list.
 fn expand_choices(items: &mut Vec<Item>, style: Style) {
+    let initial_style = style;
     let mut style = style;
     let mut at = 0;
     // A choice whose chosen branch is itself would never finish.
@@ -326,6 +330,13 @@ fn expand_choices(items: &mut Vec<Item>, style: Style) {
         match &items[at] {
             Item::Style(new_style) => {
                 style = *new_style;
+                at += 1;
+            }
+            // e-TeX's `done_with_noad` (etex.ch:1758) resets the current
+            // style to the style the mlist started in after a right noad,
+            // and a `\middle` is a right noad with the middle subtype.
+            Item::Middle(_) => {
+                style = initial_style;
                 at += 1;
             }
             Item::Choice {
@@ -357,6 +368,7 @@ fn expand_choices(items: &mut Vec<Item>, style: Style) {
 /// one or puts a third between them, and the spacing table must see the
 /// list that results.
 fn ligate(items: &mut Vec<Item>, style: Style, fonts: &impl MathFonts) {
+    let initial_style = style;
     let mut style = style;
     let mut classes = effective_classes(items);
     let mut at = 0;
@@ -372,6 +384,10 @@ fn ligate(items: &mut Vec<Item>, style: Style, fonts: &impl MathFonts) {
         match &items[at] {
             Item::Style(new_style) => {
                 style = *new_style;
+                at += 1;
+            }
+            Item::Middle(_) => {
+                style = initial_style;
                 at += 1;
             }
             Item::Atom(_) if classes.get(atom) == Some(&Class::Ord) => {
@@ -690,6 +706,38 @@ fn append_nucleus(
             list.push(make_under(body, style, fonts, params));
             0
         }
+        Nucleus::OverBrace(body) => {
+            list.push(make_brace(body, style, fonts, params, false));
+            0
+        }
+        Nucleus::UnderBrace(body) => {
+            list.push(make_brace(body, style, fonts, params, true));
+            0
+        }
+        Nucleus::OverArrow { arrow, body } => {
+            list.push(make_arrow_accent(body, style, fonts, params, *arrow, false));
+            0
+        }
+        Nucleus::UnderArrow { arrow, body } => {
+            list.push(make_arrow_accent(body, style, fonts, params, *arrow, true));
+            0
+        }
+        Nucleus::WideAccent { accent, body } => {
+            list.push(make_wide_accent(body, style, fonts, params, *accent));
+            0
+        }
+        Nucleus::XArrow {
+            arrow,
+            above,
+            below,
+        } => {
+            list.push(make_x_arrow(*arrow, above, below, style, fonts, params));
+            0
+        }
+        Nucleus::SideSet { pre, post, base } => {
+            list.push(make_sideset(pre, post, base, style, fonts, params));
+            0
+        }
         // Only reached when an accent atom is an operator's nucleus; the
         // ordinary path takes it before it gets here.
         Nucleus::Accent { .. } => {
@@ -804,16 +852,30 @@ fn make_op(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Parameter
 
     let (body, delta) = match &atom.nucleus {
         Nucleus::Char(ch) => {
-            let ch = enlarge(*ch, style, fonts);
-            let delta = italic(ch, style, fonts);
-            let mut boxed = clean_box(&Script::Char(ch), style, fonts, params);
+            let (mut boxed, delta) = match ot_large_operator(*ch, style, fonts, params) {
+                Some(enlarged) => enlarged,
+                None => {
+                    let ch = enlarge(*ch, style, fonts);
+                    let delta = italic(ch, style, fonts);
+                    (clean_box(&Script::Char(ch), style, fonts, params), delta)
+                }
+            };
             if atom.sub.is_some() && !limits {
                 // The correction becomes the superscript's offset instead of
                 // standing after the character (tex.web:14696).
-                boxed.dims.width -= delta;
+                box_dims_mut(&mut boxed).width -= delta;
             }
-            boxed.shift = half(boxed.dims.height - boxed.dims.depth)
-                - symbol_param(fonts, style.size(), AXIS_HEIGHT);
+            let dims = boxed.dims();
+            let axis = {
+                let ot_tfm = fonts
+                    .font(style.size(), ch.family)
+                    .map(|(_, tfm)| tfm)
+                    .filter(|tfm| tfm.has_math());
+                ot_tfm
+                    .and_then(|tfm| tfm.math_constant(OT_AXIS_HEIGHT))
+                    .unwrap_or_else(|| symbol_param(fonts, style.size(), AXIS_HEIGHT))
+            };
+            boxed.set_shift(half(dims.height - dims.depth) - axis);
             (boxed, delta)
         }
         // Any other nucleus is not a character and is not centered; when
@@ -832,7 +894,7 @@ fn make_op(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Parameter
 
     if !limits {
         return Operator {
-            nodes: vec![Node::HList(body)],
+            nodes: vec![body],
             delta,
             limits: false,
         };
@@ -852,7 +914,7 @@ fn make_op(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Parameter
 /// operator's own height and depth.
 fn limit_box(
     atom: &Atom,
-    body: HList,
+    body: Node,
     delta: Scaled,
     style: Style,
     fonts: &impl MathFonts,
@@ -864,8 +926,8 @@ fn limit_box(
     // contents and clears the field (tex.web:14192-14195).  Without this the
     // shift would apply horizontally in the vlist, moving the operator off
     // the axis.
-    let body = if body.shift != 0 {
-        HList::packed(vec![Node::HList(body)], Target::Natural)
+    let body = if body.shift() != 0 {
+        Node::HList(HList::packed(vec![body], Target::Natural))
     } else {
         body
     };
@@ -878,45 +940,71 @@ fn limit_box(
         .as_ref()
         .map(|field| clean_box(field, style.sub(), fonts, params));
 
-    let mut width = body.dims.width;
+    let mut width = body.dims().width;
     if let Some(boxed) = &sup {
-        width = width.max(boxed.dims.width);
+        width = width.max(boxed.dims().width);
     }
     if let Some(boxed) = &sub {
-        width = width.max(boxed.dims.width);
+        width = width.max(boxed.dims().width);
     }
     let body = rebox(body, width);
-    let mut height = body.dims.height;
-    let mut depth = body.dims.depth;
+    let mut height = body.dims().height;
+    let mut depth = body.dims().depth;
 
     if let Some(boxed) = &mut sup {
         *boxed = rebox(boxed.clone(), width);
-        boxed.shift = half(delta);
+        boxed.set_shift(half(delta));
     }
     if let Some(boxed) = &mut sub {
         *boxed = rebox(boxed.clone(), width);
-        boxed.shift = -half(delta);
+        boxed.set_shift(-half(delta));
     }
 
-    let spacing5 = extension_param(fonts, style.size(), BIG_OP_SPACING5);
+    let ot_tfm = fonts
+        .font(
+            style.size(),
+            match &atom.nucleus {
+                Nucleus::Char(ch) => ch.family,
+                _ => 2,
+            },
+        )
+        .map(|(_, tfm)| tfm)
+        .filter(|tfm| tfm.has_math());
+    let math_constant =
+        |index: usize| -> Scaled { ot_tfm.and_then(|tfm| tfm.math_constant(index)).unwrap_or(0) };
+    let (spacing1, spacing2, spacing3, spacing4, spacing5) = if ot_tfm.is_some() {
+        (
+            math_constant(OT_UPPER_LIMIT_GAP_MIN),
+            math_constant(OT_LOWER_LIMIT_GAP_MIN),
+            math_constant(OT_UPPER_LIMIT_BASELINE_RISE_MIN),
+            math_constant(OT_LOWER_LIMIT_BASELINE_DROP_MIN),
+            math_constant(OT_STACK_GAP_MIN),
+        )
+    } else {
+        (
+            extension_param(fonts, style.size(), BIG_OP_SPACING1),
+            extension_param(fonts, style.size(), BIG_OP_SPACING2),
+            extension_param(fonts, style.size(), BIG_OP_SPACING3),
+            extension_param(fonts, style.size(), BIG_OP_SPACING4),
+            extension_param(fonts, style.size(), BIG_OP_SPACING5),
+        )
+    };
     let mut list = Vec::new();
     if let Some(boxed) = sup {
-        let spacing1 = extension_param(fonts, style.size(), BIG_OP_SPACING1);
-        let spacing3 = extension_param(fonts, style.size(), BIG_OP_SPACING3);
-        let shift_up = (spacing3 - boxed.dims.depth).max(spacing1);
-        height += spacing5 + boxed.dims.height + boxed.dims.depth + shift_up;
+        let dims = boxed.dims();
+        let shift_up = (spacing3 - dims.depth).max(spacing1);
+        height += spacing5 + dims.height + dims.depth + shift_up;
         list.push(Node::Kern(spacing5));
-        list.push(Node::HList(boxed));
+        list.push(boxed);
         list.push(Node::Kern(shift_up));
     }
-    list.push(Node::HList(body));
+    list.push(body);
     if let Some(boxed) = sub {
-        let spacing2 = extension_param(fonts, style.size(), BIG_OP_SPACING2);
-        let spacing4 = extension_param(fonts, style.size(), BIG_OP_SPACING4);
-        let shift_down = (spacing4 - boxed.dims.height).max(spacing2);
-        depth += spacing5 + boxed.dims.height + boxed.dims.depth + shift_down;
+        let dims = boxed.dims();
+        let shift_down = (spacing4 - dims.height).max(spacing2);
+        depth += spacing5 + dims.height + dims.depth + shift_down;
         list.push(Node::Kern(shift_down));
-        list.push(Node::HList(boxed));
+        list.push(boxed);
         list.push(Node::Kern(spacing5));
     }
 
@@ -926,20 +1014,72 @@ fn limit_box(
 }
 
 /// The operator's nucleus as a clean box at `style`.
-fn nucleus_box(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Parameters) -> HList {
+fn nucleus_box(atom: &Atom, style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
     match &atom.nucleus {
         Nucleus::Char(ch) => clean_box(&Script::Char(*ch), style, fonts, params),
-        Nucleus::List(items) => nested(items, style, fonts, params),
-        Nucleus::Node(node) => HList::packed(vec![node.clone()], Target::Natural),
-        Nucleus::VCenter(node) => HList::packed(vec![node.clone()], Target::Natural),
-        Nucleus::Empty => HList::packed(Vec::new(), Target::Natural),
+        Nucleus::List(items) => clean_box_items(items, style, fonts, params),
+        Nucleus::Node(node) | Nucleus::VCenter(node) => clean_box_node(node.clone()),
+        Nucleus::Empty => Node::HList(HList::packed(Vec::new(), Target::Natural)),
         // A fraction or a radical already lays out as one box.
         _ => {
             let mut nodes = Vec::new();
             append_nucleus(&mut nodes, atom, style, fonts, params, false);
-            HList::packed(nodes, Target::Natural)
+            Node::HList(HList::packed(nodes, Target::Natural))
         }
     }
+}
+
+/// In display style, replace an OpenType math operator glyph with a larger
+/// MATH variant or build its assembly (xetex.web:18120-18155).
+fn ot_large_operator(
+    ch: MathChar,
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Option<(Node, Scaled)> {
+    if style.code() >= Style::Text.code() {
+        return None;
+    }
+    let (id, tfm) = fonts.font(style.size(), ch.family)?;
+    let display_min = tfm.math_constant(3)?;
+    let glyph = u16::try_from(ch.ch).ok()?;
+    let info = tfm.char_info(glyph)?;
+    let minimum = display_min.max(info.height.saturating_add(info.depth).saturating_mul(5) / 4);
+    let mut chosen = glyph;
+    let mut reached = false;
+    if let Some(variants) = tfm.math_variants(glyph, MathDirection::Vertical) {
+        for variant in variants {
+            let advance = scaled_units(tfm, variant.advance);
+            if advance > 0 {
+                chosen = variant.glyph;
+                if advance >= minimum {
+                    reached = true;
+                    break;
+                }
+            }
+        }
+    }
+    if !reached {
+        if let Some(assembly) = tfm.math_assembly(glyph, MathDirection::Vertical) {
+            if !assembly.parts.is_empty() {
+                if let Some(node) =
+                    otf_assembly_box(id, tfm, assembly, minimum, MathDirection::Vertical)
+                {
+                    return Some((node, 0));
+                }
+            }
+        }
+    }
+    let delta = tfm
+        .math_italic_correction(chosen)
+        .map_or(0, |units| scaled_units(tfm, units));
+    let boxed = clean_box(
+        &Script::Char(MathChar::new(ch.family, u32::from(chosen))),
+        style,
+        fonts,
+        params,
+    );
+    Some((boxed, delta))
 }
 
 /// In display style a character with a list tag is replaced by the next
@@ -979,6 +1119,137 @@ fn italic(ch: MathChar, style: Style, fonts: &impl MathFonts) -> Scaled {
         .map_or(0, |info| info.italic)
 }
 
+/// A scaled length in the font's raw design units.
+fn font_units(tfm: &dyn Metrics, value: Scaled) -> i32 {
+    let size = i64::from(tfm.size());
+    let em = i64::from(tfm.units_per_em());
+    if size == 0 || em == 0 {
+        return 0;
+    }
+    let product = i64::from(value) * em;
+    let rounded = if product >= 0 {
+        (product + size / 2) / size
+    } else {
+        (product - size / 2) / size
+    };
+    i32::try_from(rounded).unwrap_or(if rounded < 0 { i32::MIN } else { i32::MAX })
+}
+
+/// The first character-like item of a script field, as XeTeX searches for
+/// the OpenType math kern.
+fn script_math_char(script: &Script) -> Option<MathChar> {
+    match script {
+        Script::Char(ch) => Some(*ch),
+        Script::List(items) => items.iter().find_map(|item| match item {
+            Item::Atom(atom) => match atom.nucleus {
+                Nucleus::Char(ch) => Some(ch),
+                _ => None,
+            },
+            _ => None,
+        }),
+    }
+}
+
+/// `get_ot_math_kern` (XeTeXOTMath.cpp:323-449): the sub/superscript kern of
+/// a single-character base and script, in scaled points.
+fn ot_script_kern(
+    atom: &Atom,
+    script: &Script,
+    style: Style,
+    superscript: bool,
+    shift: Scaled,
+    fonts: &impl MathFonts,
+) -> Scaled {
+    let Nucleus::Char(base_ch) = atom.nucleus else {
+        return 0;
+    };
+    let Some(script_ch) = script_math_char(script) else {
+        return 0;
+    };
+    let Some((_, base_tfm)) = fonts.font(style.size(), base_ch.family) else {
+        return 0;
+    };
+    if !base_tfm.has_math() {
+        return 0;
+    }
+    let script_style = if superscript {
+        style.sup()
+    } else {
+        style.sub()
+    };
+    let Some((_, script_tfm)) = fonts.font(script_style.size(), script_ch.family) else {
+        return 0;
+    };
+    let Ok(base_glyph) = u16::try_from(base_ch.ch) else {
+        return 0;
+    };
+    let Ok(script_glyph) = u16::try_from(script_ch.ch) else {
+        return 0;
+    };
+    let Some(base_info) = base_tfm.char_info(base_glyph) else {
+        return 0;
+    };
+    let Some(script_info) = script_tfm.char_info(script_glyph) else {
+        return 0;
+    };
+    let base_size = f64::from(base_tfm.size());
+    if base_size == 0.0 {
+        return 0;
+    }
+    let scale_factor = f64::from(script_tfm.size()) / base_size;
+    let g_height = font_units(base_tfm, base_info.height);
+    let g_depth = font_units(base_tfm, base_info.depth);
+    let sg_height = font_units(script_tfm, script_info.height);
+    let sg_depth = font_units(script_tfm, script_info.depth);
+    let shift_units = font_units(base_tfm, shift);
+    let kern_at = |tfm: &dyn Metrics, glyph: u16, height: i32, side: MathKernSide| {
+        tfm.math_kerning(glyph, side, height).unwrap_or(0)
+    };
+    let rval = if superscript {
+        let kern = kern_at(
+            base_tfm,
+            base_glyph,
+            (f64::from(shift_units) - scale_factor * f64::from(sg_depth)) as i32,
+            MathKernSide::TopRight,
+        );
+        let skern = kern_at(
+            script_tfm,
+            script_glyph,
+            -sg_depth,
+            MathKernSide::BottomLeft,
+        );
+        let top_kern = (f64::from(kern) + scale_factor * f64::from(skern)) as i32;
+        let kern = kern_at(base_tfm, base_glyph, g_height, MathKernSide::TopRight);
+        let skern = kern_at(
+            script_tfm,
+            script_glyph,
+            ((f64::from(g_height - shift_units)) / scale_factor) as i32,
+            MathKernSide::BottomLeft,
+        );
+        let bottom_kern = (f64::from(kern) + scale_factor * f64::from(skern)) as i32;
+        top_kern.max(bottom_kern)
+    } else {
+        let kern = kern_at(
+            base_tfm,
+            base_glyph,
+            (scale_factor * f64::from(sg_height) - f64::from(shift_units)) as i32,
+            MathKernSide::BottomRight,
+        );
+        let skern = kern_at(script_tfm, script_glyph, sg_height, MathKernSide::TopLeft);
+        let top_kern = (f64::from(kern) + scale_factor * f64::from(skern)) as i32;
+        let kern = kern_at(base_tfm, base_glyph, -g_depth, MathKernSide::BottomRight);
+        let skern = kern_at(
+            script_tfm,
+            script_glyph,
+            ((f64::from(shift_units - g_depth)) / scale_factor) as i32,
+            MathKernSide::TopLeft,
+        );
+        let bottom_kern = (f64::from(kern) + scale_factor * f64::from(skern)) as i32;
+        top_kern.max(bottom_kern)
+    };
+    prelum_font::scale_units(rval, base_tfm.size(), base_tfm.units_per_em())
+}
+
 /// `make_scripts` (tex.web:14883): attach the sub- and superscript of `atom`
 /// to the nodes it just put in `list`, which start at `start`.
 ///
@@ -1013,24 +1284,47 @@ fn make_scripts(
         )
     };
 
-    let boxed = match (&atom.sub, &atom.sup) {
+    // The restores around `clean_box` leave XeTeX's `cur_f` at the base
+    // character's font for the OpenType MATH constants below.
+    let ot_tfm = {
+        let family = match &atom.nucleus {
+            Nucleus::Char(ch) => ch.family,
+            Nucleus::Accent { accent, .. } => accent.family,
+            _ => 2,
+        };
+        fonts
+            .font(style.size(), family)
+            .map(|(_, tfm)| tfm)
+            .filter(|tfm| tfm.has_math())
+    };
+    let math_constant =
+        |index: usize| -> Scaled { ot_tfm.and_then(|tfm| tfm.math_constant(index)).unwrap_or(0) };
+
+    let (kerns, boxed) = match (&atom.sub, &atom.sup) {
         (Some(sub), None) => {
             // The top of a subscript must not rise above four fifths of the
-            // x-height (tex.web:14919).
+            // x-height (tex.web:14919), or `subscriptTopMax` in a MATH font.
             let mut x = clean_box(sub, style.sub(), fonts, params);
-            x.dims.width += params.script_space;
+            box_dims_mut(&mut x).width += params.script_space;
             shift_down = shift_down.max(symbol_param(fonts, style.size(), SUB1));
-            let clearance =
-                x.dims.height - (symbol_param(fonts, style.size(), X_HEIGHT) * 4).abs() / 5;
+            let dims = x.dims();
+            let clearance = if ot_tfm.is_some() {
+                dims.height - math_constant(9) // subscriptTopMax
+            } else {
+                dims.height - (symbol_param(fonts, style.size(), X_HEIGHT) * 4).abs() / 5
+            };
             shift_down = shift_down.max(clearance);
-            x.shift = shift_down;
-            Node::HList(x)
+            let kern = ot_script_kern(atom, sub, style, false, shift_down, fonts);
+            x.set_shift(shift_down);
+            let kerns = if kern == 0 { Vec::new() } else { vec![kern] };
+            (kerns, x)
         }
         (None, Some(sup)) => {
             // The bottom of a superscript must not fall below a quarter of
-            // the x-height (tex.web:14928).
+            // the x-height (tex.web:14928), or `superscriptBottomMin` in a
+            // MATH font.
             let mut x = clean_box(sup, style.sup(), fonts, params);
-            x.dims.width += params.script_space;
+            box_dims_mut(&mut x).width += params.script_space;
             let clearance = if style.is_cramped() {
                 symbol_param(fonts, style.size(), SUP3)
             } else if style.code() < Style::Text.code() {
@@ -1039,19 +1333,27 @@ fn make_scripts(
                 symbol_param(fonts, style.size(), SUP2)
             };
             shift_up = shift_up.max(clearance);
-            let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
-            shift_up = shift_up.max(x.dims.depth + x_height.abs() / 4);
-            x.shift = -shift_up;
-            Node::HList(x)
+            let dims = x.dims();
+            let bottom = if ot_tfm.is_some() {
+                dims.depth + math_constant(13) // superscriptBottomMin
+            } else {
+                let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
+                dims.depth + x_height.abs() / 4
+            };
+            shift_up = shift_up.max(bottom);
+            let kern = ot_script_kern(atom, sup, style, true, shift_up, fonts);
+            x.set_shift(-shift_up);
+            let kerns = if kern == 0 { Vec::new() } else { vec![kern] };
+            (kerns, x)
         }
         (Some(sub), Some(sup)) => {
-            // The two scripts must clear each other by four rule thicknesses;
-            // if they do not, the subscript moves down and both move up
-            // (tex.web:14945).
+            // The two scripts must clear each other by four rule thicknesses
+            // or `subSuperscriptGapMin`; if they do not, the subscript moves
+            // down and both move up (tex.web:14945).
             let mut x = clean_box(sup, style.sup(), fonts, params);
             let mut y = clean_box(sub, style.sub(), fonts, params);
-            x.dims.width += params.script_space;
-            y.dims.width += params.script_space;
+            box_dims_mut(&mut x).width += params.script_space;
+            box_dims_mut(&mut y).width += params.script_space;
             // `Construct a superscript box x` (tex.web:14928) runs before
             // the combination and has already raised `shift_up` to the
             // parameters' minimum: the clearance below is measured from it.
@@ -1064,32 +1366,58 @@ fn make_scripts(
             };
             shift_up = shift_up.max(sup_clearance);
             let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
-            shift_up = shift_up.max(x.dims.depth + x_height.abs() / 4);
+            let x_dims = x.dims();
+            let bottom = if ot_tfm.is_some() {
+                x_dims.depth + math_constant(13) // superscriptBottomMin
+            } else {
+                x_dims.depth + x_height.abs() / 4
+            };
+            shift_up = shift_up.max(bottom);
             shift_down = shift_down.max(symbol_param(fonts, style.size(), SUB2));
             let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
-            let mut clearance =
-                4 * rule - ((shift_up - x.dims.depth) - (y.dims.height - shift_down));
+            let y_dims = y.dims();
+            let mut clearance = if ot_tfm.is_some() {
+                math_constant(15) // subSuperscriptGapMin
+                    - ((shift_up - x_dims.depth) - (y_dims.height - shift_down))
+            } else {
+                4 * rule - ((shift_up - x_dims.depth) - (y_dims.height - shift_down))
+            };
             if clearance > 0 {
                 shift_down += clearance;
-                clearance = (x_height * 4).abs() / 5 - (shift_up - x.dims.depth);
+                clearance = if ot_tfm.is_some() {
+                    math_constant(16) // superscriptBottomMaxWithSubscript
+                        - (shift_up - x_dims.depth)
+                } else {
+                    (x_height * 4).abs() / 5 - (shift_up - x_dims.depth)
+                };
                 if clearance > 0 {
                     shift_up += clearance;
                     shift_down -= clearance;
                 }
             }
             // The superscript sits `delta` to the right of the subscript,
-            // which is the character's italic correction (tex.web:14956).
-            x.shift = delta;
-            let gap = (shift_up - x.dims.depth) - (y.dims.height - shift_down);
-            let stack = vec![Node::HList(x), Node::Kern(gap), Node::HList(y)];
+            // offset by the MATH kerns of both scripts (tex.web:14956).
+            let sub_kern = ot_script_kern(atom, sub, style, false, shift_down, fonts);
+            let sup_kern = ot_script_kern(atom, sup, style, true, shift_up, fonts);
+            x.set_shift(delta + sup_kern - sub_kern);
+            let gap = (shift_up - x_dims.depth) - (y_dims.height - shift_down);
+            let stack = vec![x, Node::Kern(gap), y];
             let mut v = VList::packed(stack, Target::Natural, MAX_DIMEN);
             v.shift = shift_down;
-            Node::VList(v)
+            let mut kerns = Vec::with_capacity(2);
+            if sub_kern != 0 {
+                kerns.push(sub_kern);
+            }
+            if sup_kern != 0 {
+                kerns.push(sup_kern);
+            }
+            (kerns, Node::VList(v))
         }
         (None, None) => unreachable!("make_scripts is only called with a script"),
     };
 
     list.extend(body);
+    list.extend(kerns.into_iter().map(Node::Kern));
     list.push(boxed);
 }
 
@@ -1105,7 +1433,17 @@ fn make_fraction(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> Node {
-    let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
+    let ot_tfm = fonts
+        .font(style.size(), 2)
+        .map(|(_, tfm)| tfm)
+        .filter(|tfm| tfm.has_math());
+    let math_constant =
+        |index: usize| -> Scaled { ot_tfm.and_then(|tfm| tfm.math_constant(index)).unwrap_or(0) };
+    let rule = if ot_tfm.is_some() {
+        math_constant(OT_FRACTION_RULE_THICKNESS)
+    } else {
+        extension_param(fonts, style.size(), RULE_THICKNESS)
+    };
     let thickness = match fraction.bar {
         Bar::Default => rule,
         Bar::None => 0,
@@ -1117,31 +1455,63 @@ fn make_fraction(
     // rule spans the wider one (tex.web:14600).
     let mut x = clean_box_items(&fraction.numerator, style.num(), fonts, params);
     let mut z = clean_box_items(&fraction.denominator, style.denom(), fonts, params);
-    if x.dims.width < z.dims.width {
-        x = rebox(x, z.dims.width);
+    if x.dims().width < z.dims().width {
+        let width = z.dims().width;
+        x = rebox_aligned(x, width, fraction.align);
     } else {
-        z = rebox(z, x.dims.width);
+        let width = x.dims().width;
+        z = rebox_aligned(z, width, fraction.align);
     }
 
-    let mut shift_up = if display {
+    let mut shift_up = if ot_tfm.is_some() {
+        if display {
+            math_constant(OT_FRACTION_NUMERATOR_DISPLAY_STYLE_SHIFT_UP)
+        } else if thickness != 0 {
+            math_constant(OT_FRACTION_NUMERATOR_SHIFT_UP)
+        } else {
+            math_constant(OT_STACK_TOP_SHIFT_UP)
+        }
+    } else if display {
         symbol_param(fonts, style.size(), NUM1)
     } else if thickness != 0 {
         symbol_param(fonts, style.size(), NUM2)
     } else {
         symbol_param(fonts, style.size(), NUM3)
     };
-    let mut shift_down = if display {
+    let mut shift_down = if ot_tfm.is_some() {
+        if display {
+            math_constant(OT_FRACTION_DENOMINATOR_DISPLAY_STYLE_SHIFT_DOWN)
+        } else {
+            math_constant(OT_FRACTION_DENOMINATOR_SHIFT_DOWN)
+        }
+    } else if display {
         symbol_param(fonts, style.size(), DENOM1)
     } else {
         symbol_param(fonts, style.size(), DENOM2)
     };
 
-    let axis = symbol_param(fonts, style.size(), AXIS_HEIGHT);
+    let axis = if ot_tfm.is_some() {
+        math_constant(OT_AXIS_HEIGHT)
+    } else {
+        symbol_param(fonts, style.size(), AXIS_HEIGHT)
+    };
+    let x_dims = x.dims();
+    let z_dims = z.dims();
     if thickness == 0 {
         // No line: the halves must clear each other by seven rule
         // thicknesses in display style and three otherwise.
-        let clearance = if display { 7 * rule } else { 3 * rule };
-        let delta = half(clearance - ((shift_up - x.dims.depth) - (z.dims.height - shift_down)));
+        let clearance = if ot_tfm.is_some() {
+            if display {
+                math_constant(OT_STACK_DISPLAY_STYLE_GAP_MIN)
+            } else {
+                math_constant(OT_STACK_GAP_MIN)
+            }
+        } else if display {
+            7 * rule
+        } else {
+            3 * rule
+        };
+        let delta = half(clearance - ((shift_up - x_dims.depth) - (z_dims.height - shift_down)));
         if delta > 0 {
             shift_up += delta;
             shift_down += delta;
@@ -1149,10 +1519,25 @@ fn make_fraction(
     } else {
         // A line of thickness t: the clearance depends on t, and the halves
         // sit half a thickness away from the axis (tex.web:14627).
-        let clearance = if display { 3 * thickness } else { thickness };
+        let (above_clearance, below_clearance) = if ot_tfm.is_some() {
+            if display {
+                (
+                    math_constant(OT_FRACTION_NUMERATOR_DISPLAY_STYLE_GAP_MIN),
+                    math_constant(OT_FRACTION_DENOMINATOR_DISPLAY_STYLE_GAP_MIN),
+                )
+            } else {
+                (
+                    math_constant(OT_FRACTION_NUMERATOR_GAP_MIN),
+                    math_constant(OT_FRACTION_DENOMINATOR_GAP_MIN),
+                )
+            }
+        } else {
+            let clearance = if display { 3 * thickness } else { thickness };
+            (clearance, clearance)
+        };
         let delta = half(thickness);
-        let above = clearance - ((shift_up - x.dims.depth) - (axis + delta));
-        let below = clearance - ((axis - delta) - (z.dims.height - shift_down));
+        let above = above_clearance - ((shift_up - x_dims.depth) - (axis + delta));
+        let below = below_clearance - ((axis - delta) - (z_dims.height - shift_down));
         if above > 0 {
             shift_up += above;
         }
@@ -1161,21 +1546,21 @@ fn make_fraction(
         }
     }
 
-    let width = x.dims.width;
-    let height = shift_up + x.dims.height;
-    let depth = z.dims.depth + shift_down;
+    let width = x_dims.width;
+    let height = shift_up + x_dims.height;
+    let depth = z_dims.depth + shift_down;
     let stack = if thickness == 0 {
-        let gap = (shift_up - x.dims.depth) - (z.dims.height - shift_down);
-        vec![Node::HList(x), Node::Kern(gap), Node::HList(z)]
+        let gap = (shift_up - x_dims.depth) - (z_dims.height - shift_down);
+        vec![x, Node::Kern(gap), z]
     } else {
-        let above = (shift_up - x.dims.depth) - (axis + half(thickness));
-        let below = (axis - half(thickness)) - (z.dims.height - shift_down);
+        let above = (shift_up - x_dims.depth) - (axis + half(thickness));
+        let below = (axis - half(thickness)) - (z_dims.height - shift_down);
         vec![
-            Node::HList(x),
+            x,
             Node::Kern(above),
-            Node::Rule(Rule::new(width, thickness, 0)),
+            Node::Rule(Rule::new(NULL_DIMEN, thickness, 0)),
             Node::Kern(below),
-            Node::HList(z),
+            z,
         ]
     };
     let mut v = VList::packed(stack, Target::Natural, MAX_DIMEN);
@@ -1187,9 +1572,9 @@ fn make_fraction(
     // the delimiters always take part, and a null one is a box as wide as
     // `\nulldelimiterspace`.
     let delta = if display {
-        extension_param(fonts, style.size(), DELIM1)
+        symbol_param(fonts, style.size(), DELIM1)
     } else {
-        extension_param(fonts, style.size(), DELIM2)
+        symbol_param(fonts, style.size(), DELIM2)
     };
     let left = var_delimiter(fraction.left, style, delta, fonts, params);
     let right = var_delimiter(fraction.right, style, delta, fonts, params);
@@ -1210,12 +1595,28 @@ fn make_radical(
     fonts: &impl MathFonts,
     params: &Parameters,
 ) -> Node {
-    let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
-    let mut x = clean_box_items(&radical.body, style.cramped(), fonts, params);
+    let math_rule = math_constant(fonts, style.size(), crate::delim::RADICAL.small.family, 51);
+    let rule = math_rule.unwrap_or_else(|| extension_param(fonts, style.size(), RULE_THICKNESS));
+    let x = clean_box_items(&radical.body, style.cramped(), fonts, params);
+    let x_dims = x.dims();
     let x_height = symbol_param(fonts, style.size(), X_HEIGHT);
     // `make_radical` (tex.web:14476): a display gets a quarter of the
-    // x-height above the rule, the smaller styles a quarter of the rule.
-    let mut clearance = if style.code() < Style::Text.code() {
+    // x-height above the rule, the smaller styles a quarter of the rule, or
+    // the OpenType radical gaps from the MATH table.
+    let mut clearance = if math_rule.is_some() {
+        let index = if style.code() < Style::Text.code() {
+            50 // radicalDisplayStyleVerticalGap
+        } else {
+            49 // radicalVerticalGap
+        };
+        math_constant(
+            fonts,
+            style.size(),
+            crate::delim::RADICAL.small.family,
+            index,
+        )
+        .unwrap_or(0)
+    } else if style.code() < Style::Text.code() {
         rule + x_height.abs() / 4
     } else {
         rule + rule.abs() / 4
@@ -1223,32 +1624,84 @@ fn make_radical(
     let mut sign = crate::delim::var_delimiter(
         crate::delim::RADICAL,
         style,
-        x.dims.height + x.dims.depth + clearance + rule,
+        x_dims.height + x_dims.depth + clearance + rule,
         fonts,
         params,
     );
-    let delta = sign.dims().depth - (x.dims.height + x.dims.depth + clearance);
+    if math_rule.is_some() {
+        let dims = sign.dims();
+        let total = dims.height.saturating_add(dims.depth);
+        if let Some(dims) = any_box_dims_mut(&mut sign) {
+            *dims = Dimensions::new(dims.width, rule, total - rule);
+        }
+    }
+    let delta = sign.dims().depth - (x_dims.height + x_dims.depth + clearance);
     if delta > 0 {
         // `half(delta)` is `(delta+1) div 2` (tex.web:14489).
         clearance += (delta + 1) / 2;
     }
-    sign.set_shift(-(x.dims.height + clearance));
-    let over = overbar(&mut x, clearance, sign.dims().height);
+    sign.set_shift(-(x_dims.height + clearance));
+    let extra_ascender = if math_rule.is_some() {
+        math_constant(
+            fonts,
+            style.size(),
+            crate::delim::RADICAL.small.family,
+            OT_RADICAL_EXTRA_ASCENDER,
+        )
+        .unwrap_or(sign.dims().height)
+    } else {
+        sign.dims().height
+    };
+    let sign_dims = sign.dims();
+    let sign_shift = sign.shift();
+    let over = overbar(&x, clearance, sign_dims.height, extra_ascender);
     let core = HList::packed(vec![sign, over], Target::Natural);
     let Some(index) = &radical.index else {
         return Node::HList(core);
     };
 
+    let mut index_box = clean_box_items(index, Style::ScriptScript, fonts, params);
+    let radical_ot = fonts
+        .font(style.size(), crate::delim::RADICAL.small.family)
+        .map(|(_, tfm)| tfm)
+        .filter(|tfm| tfm.has_math());
+    if radical_ot.is_some() {
+        let constant = |index: usize| -> Scaled {
+            radical_ot
+                .and_then(|tfm| tfm.math_constant(index))
+                .unwrap_or(0)
+        };
+        let before = constant(OT_RADICAL_KERN_BEFORE_DEGREE);
+        let mut after = constant(OT_RADICAL_KERN_AFTER_DEGREE);
+        let width = index_box.dims().width;
+        if -after > width.saturating_add(before) {
+            after = -(width.saturating_add(before));
+        }
+        let raise = xn_over_d(
+            sign_dims.height + sign_dims.depth,
+            constant(OT_RADICAL_DEGREE_BOTTOM_RAISE_PERCENT),
+            100,
+        );
+        let raise = Scaled::try_from(raise).unwrap_or(0);
+        index_box.set_shift(sign_dims.depth + sign_shift - raise);
+        let list = vec![
+            Node::Kern(before),
+            index_box,
+            Node::Kern(after),
+            Node::HList(core),
+        ];
+        return Node::HList(HList::packed(list, Target::Natural));
+    }
+
     // plain.tex's `\root` (plain.tex:1018): the index in script_script
     // style, raised by three fifths of the sign's height less its depth,
     // and 5mu before it, 10mu back over it.
-    let mut index = clean_box_items(index, Style::ScriptScript, fonts, params);
     let raise = xn_over_d(core.dims.height - core.dims.depth, 6, 10);
-    index.shift = -Scaled::try_from(raise).unwrap_or(0);
+    index_box.set_shift(-Scaled::try_from(raise).unwrap_or(0));
     let mu = cur_mu(style, fonts);
     let list = vec![
         Node::Kern(5 * mu),
-        Node::HList(index),
+        index_box,
         Node::Kern(-10 * mu),
         Node::HList(core),
     ];
@@ -1339,32 +1792,43 @@ fn make_accent(
             // accent character the whole accent is dropped and only the body
             // is set.
             fonts.lost(Lost::Family(lost_char(*accent, style)));
-            return (
-                vec![Node::HList(nested(body, style, fonts, params))],
-                false,
-            );
+            return (vec![Node::HList(nested(body, style, fonts, params))], false);
         }
     };
-    let Ok(code) = u16::try_from(accent.ch) else {
-        return (
-            vec![Node::HList(nested(body, style, fonts, params))],
-            false,
-        );
+    let Ok(legacy_code) = u16::try_from(accent.ch) else {
+        return (vec![Node::HList(nested(body, style, fonts, params))], false);
     };
-    if !tfm.char_exists(code) {
-        // The font is there but not the accent character: the same, and
-        // `fetch` has already complained about it (tex.web:14230).
-        fonts.lost(Lost::Char(lost_char(*accent, style)));
-        return (
-            vec![Node::HList(nested(body, style, fonts, params))],
-            false,
-        );
-    }
-    let Some(info) = tfm.char_info(code) else {
-        return (
-            vec![Node::HList(nested(body, style, fonts, params))],
-            false,
-        );
+    let resolved = if tfm.has_math() {
+        accent.wide_accent_candidates().and_then(|scalars| {
+            scalars
+                .iter()
+                .find_map(|&scalar| {
+                    tfm.math_glyph(scalar)
+                        .filter(|&glyph| glyph != 0 && tfm.char_info(glyph).is_some())
+                        .or_else(|| {
+                            u16::try_from(scalar)
+                                .ok()
+                                .filter(|&glyph| glyph != 0 && tfm.char_info(glyph).is_some())
+                        })
+                })
+                .and_then(|glyph| tfm.char_info(glyph).map(|info| (glyph, info)))
+        })
+    } else {
+        None
+    };
+    let (code, info) = if let Some((glyph, info)) = resolved {
+        (glyph, info)
+    } else {
+        if !tfm.char_exists(legacy_code) {
+            // The font is there but not the accent character: the same, and
+            // `fetch` has already complained about it (tex.web:14230).
+            fonts.lost(Lost::Char(lost_char(*accent, style)));
+            return (vec![Node::HList(nested(body, style, fonts, params))], false);
+        }
+        let Some(info) = tfm.char_info(legacy_code) else {
+            return (vec![Node::HList(nested(body, style, fonts, params))], false);
+        };
+        (legacy_code, info)
     };
 
     // The body is fetched next, by @<Compute the amount of skew@>
@@ -1384,9 +1848,25 @@ fn make_accent(
     let width = x.dims.width;
     let mut height = x.dims.height;
 
+    let math_accent = tfm.has_math() || tfm.math_constant(6).is_some();
     // A larger accent is used when the font offers one no wider than the
-    // body (tex.web:14534).
-    let Larger { code, info } = larger_accent(tfm, code, info, width);
+    // body (tex.web:14534; xetex.web:17870 for a native math font).
+    let mut accent_attachment = 0;
+    let mut accent_box = if math_accent {
+        match ot_larger_accent(id, tfm, code, info, width) {
+            OtAccent::Glyph { code, info } => {
+                accent_attachment = top_accent_attachment(code, tfm, info);
+                Node::HList(char_box(id, code, info))
+            }
+            OtAccent::Assembly { node } => {
+                accent_attachment = half(node.dims().width);
+                node
+            }
+        }
+    } else {
+        let Larger { code, info } = larger_accent(tfm, code, info, width);
+        Node::HList(char_box(id, code, info))
+    };
     let x_height = tfm.mathsy_param(4).unwrap_or(0);
     let mut delta = if height < x_height { height } else { x_height };
 
@@ -1409,11 +1889,32 @@ fn make_accent(
         }
     }
 
-    let mut accent_box = char_box(id, code, info);
-    accent_box.shift = skew + half(width - accent_box.dims.width);
-    accent_box.dims.width = 0;
+    let shift = if math_accent {
+        let body_attachment = bare_char(body).map_or_else(
+            || half(width),
+            |base| {
+                let Ok(glyph) = u16::try_from(base.ch) else {
+                    return half(width);
+                };
+                let Some((_, base_tfm)) = fonts.font(style.size(), base.family) else {
+                    return half(width);
+                };
+                let Some(info) = base_tfm.char_info(glyph) else {
+                    return half(width);
+                };
+                top_accent_attachment(glyph, base_tfm, info)
+            },
+        );
+        body_attachment - accent_attachment
+    } else {
+        skew + half(width - accent_box.dims().width)
+    };
+    accent_box.set_shift(shift);
+    if let Some(dims) = any_box_dims_mut(&mut accent_box) {
+        dims.width = 0;
+    }
     let body_width = x.dims.width;
-    let list = vec![Node::HList(accent_box), Node::Kern(-delta), Node::HList(x)];
+    let list = vec![accent_box, Node::Kern(-delta), Node::HList(x)];
     let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
     v.dims.width = body_width;
     if v.dims.height < height {
@@ -1457,6 +1958,76 @@ fn larger_accent(
         info = next_info;
     }
     Larger { code, info }
+}
+
+/// The accent box chosen for an OpenType math font.
+enum OtAccent {
+    /// A glyph, possibly a horizontal variant.
+    Glyph {
+        /// The glyph id.
+        code: u16,
+        /// Its metrics.
+        info: prelum_font_tfm::CharInfo,
+    },
+    /// A horizontal assembly stretched to the body width.
+    Assembly {
+        /// The built assembly box.
+        node: Node,
+    },
+}
+
+/// The top-accent attachment of a glyph, or half its advance if the MATH
+/// table has none (xetex.web:17897).
+fn top_accent_attachment(glyph: u16, tfm: &dyn Metrics, info: prelum_font_tfm::CharInfo) -> Scaled {
+    tfm.math_top_accent(glyph)
+        .map(|units| scaled_units(tfm, units))
+        .unwrap_or_else(|| half(info.width))
+}
+
+/// In an OpenType math font a horizontal MATH variant of the accent is used
+/// when it is not wider than the body, and a horizontal assembly is built
+/// when the variants are exhausted before reaching the width
+/// (xetex.web:17886).
+fn ot_larger_accent(
+    id: u16,
+    tfm: &dyn Metrics,
+    glyph: u16,
+    info: prelum_font_tfm::CharInfo,
+    width: Scaled,
+) -> OtAccent {
+    let mut code = glyph;
+    let mut chosen = info;
+    let mut exhausted = true;
+    if let Some(variants) = tfm.math_variants(glyph, MathDirection::Horizontal) {
+        for variant in variants {
+            let advance = scaled_units(tfm, variant.advance);
+            if advance > 0 && advance <= width {
+                if let Some(next) = tfm.char_info(variant.glyph) {
+                    code = variant.glyph;
+                    chosen = next;
+                }
+                if advance >= width {
+                    exhausted = false;
+                    break;
+                }
+            } else {
+                exhausted = false;
+                break;
+            }
+        }
+    }
+    if exhausted {
+        if let Some(assembly) = tfm.math_assembly(glyph, MathDirection::Horizontal) {
+            if !assembly.parts.is_empty() {
+                if let Some(node) =
+                    otf_assembly_box(id, tfm, assembly, width, MathDirection::Horizontal)
+                {
+                    return OtAccent::Assembly { node };
+                }
+            }
+        }
+    }
+    OtAccent::Glyph { code, info: chosen }
 }
 
 /// @<Compute the amount of skew@> (tex.web:14544): the kern the body's font
@@ -1541,13 +2112,10 @@ fn bare_char(body: &[Item]) -> Option<MathChar> {
 fn make_box(boxed: &MathBox, style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
     let inner = nested(&boxed.body, style, fonts, params);
     match boxed.kind {
-        BoxKind::Horizontal => {
-            let out = match boxed.to {
-                Some(width) => rebox(inner, width),
-                None => inner,
-            };
-            Node::HList(out)
-        }
+        BoxKind::Horizontal => match boxed.to {
+            Some(width) => rebox(Node::HList(inner), width),
+            None => Node::HList(inner),
+        },
         BoxKind::Vertical | BoxKind::Centered => {
             let list = vec![Node::HList(inner)];
             let mut v = match boxed.to {
@@ -1773,11 +2341,23 @@ fn make_array(
     let (left, right) = array.kind.delimiters();
     let mut outer = Vec::new();
     if let Some(delimiter) = left {
-        outer.push(var_delimiter(delimiter, style, height + depth, fonts, params));
+        outer.push(var_delimiter(
+            delimiter,
+            style,
+            height + depth,
+            fonts,
+            params,
+        ));
     }
     outer.push(Node::VList(v));
     if let Some(delimiter) = right {
-        outer.push(var_delimiter(delimiter, style, height + depth, fonts, params));
+        outer.push(var_delimiter(
+            delimiter,
+            style,
+            height + depth,
+            fonts,
+            params,
+        ));
     }
     if outer.len() == 1 {
         outer.pop().expect("one node")
@@ -1836,13 +2416,14 @@ fn make_stack(
     let mut list = Vec::new();
     let mut previous_depth = 0;
     for (index, boxed) in boxes.drain(..).enumerate() {
-        let boxed = rebox(boxed, width);
+        let boxed = rebox(Node::HList(boxed), width);
+        let dims = boxed.dims();
         if index > 0 {
-            let gap = (baselineskip - previous_depth - boxed.dims.height).max(lineskip);
+            let gap = (baselineskip - previous_depth - dims.height).max(lineskip);
             list.push(Node::Kern(gap));
         }
-        previous_depth = boxed.dims.depth;
-        list.push(Node::HList(boxed));
+        previous_depth = dims.depth;
+        list.push(boxed);
     }
     Node::VList(VList::packed(list, Target::Natural, MAX_DIMEN))
 }
@@ -1930,43 +2511,293 @@ fn set_word_into(list: &mut Vec<Node>, word: &mut Vec<u32>, tfm: &dyn Metrics, i
 
 /// `make_over` (tex.web:14434): a rule across the top of the body.
 ///
-/// The body is set in the cramped style, the rule is one thickness thick,
-/// and the clearance under it is three thicknesses.
+/// The body is set in the cramped style; a native MATH font supplies the
+/// gap, rule thickness and extra ascender (OpenType MATH constants 43-45),
+/// while a TFM keeps one rule thickness and a clearance of three.
 fn make_over(body: &[Item], style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
-    let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
-    let mut x = clean_box_items(body, style.cramped(), fonts, params);
-    overbar(&mut x, 3 * rule, rule)
+    let ot_tfm = fonts
+        .font(style.size(), 2)
+        .map(|(_, tfm)| tfm)
+        .filter(|tfm| tfm.has_math());
+    let math_constant =
+        |index: usize| -> Scaled { ot_tfm.and_then(|tfm| tfm.math_constant(index)).unwrap_or(0) };
+    let (gap, rule, extra_ascender) = if ot_tfm.is_some() {
+        (
+            math_constant(OT_OVERBAR_VERTICAL_GAP),
+            math_constant(OT_OVERBAR_RULE_THICKNESS),
+            math_constant(OT_OVERBAR_EXTRA_ASCENDER),
+        )
+    } else {
+        let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
+        (3 * rule, rule, rule)
+    };
+    let x = clean_box_items(body, style.cramped(), fonts, params);
+    overbar(&x, gap, rule, extra_ascender)
 }
 
 /// `make_under` (tex.web:14442): a rule under the body.
 ///
-/// The vlist is the body, a kern of three thicknesses and the rule; its
-/// height stays the body's and its depth is what the rule adds.
+/// The vlist is the body, a kern and the rule; its height stays the body's
+/// and its depth is what the rule adds.  A native MATH font supplies the
+/// gap, rule thickness and extra descender (OpenType MATH constants 46-48);
+/// a TFM keeps one rule thickness and a clearance of three.
 fn make_under(body: &[Item], style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
-    let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
+    let ot_tfm = fonts
+        .font(style.size(), 2)
+        .map(|(_, tfm)| tfm)
+        .filter(|tfm| tfm.has_math());
+    let math_constant =
+        |index: usize| -> Scaled { ot_tfm.and_then(|tfm| tfm.math_constant(index)).unwrap_or(0) };
+    let (gap, rule, extra_descender) = if ot_tfm.is_some() {
+        (
+            math_constant(OT_UNDERBAR_VERTICAL_GAP),
+            math_constant(OT_UNDERBAR_RULE_THICKNESS),
+            math_constant(OT_UNDERBAR_EXTRA_DESCENDER),
+        )
+    } else {
+        let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
+        (3 * rule, rule, rule)
+    };
     let x = clean_box_items(body, style, fonts, params);
-    let width = x.dims.width;
-    let height = x.dims.height;
+    let dims = x.dims();
+    let width = dims.width;
+    let height = dims.height;
     let list = vec![
-        Node::HList(x),
-        Node::Kern(3 * rule),
-        Node::Rule(Rule::new(width, rule, 0)),
+        x,
+        Node::Kern(gap),
+        Node::Rule(Rule::new(NULL_DIMEN, rule, 0)),
     ];
     let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
-    let depth = v.dims.height + v.dims.depth + rule - height;
+    let depth = v.dims.height + v.dims.depth + extra_descender - height;
     v.dims = Dimensions::new(width, height, depth);
     Node::VList(v)
 }
 
+/// `\overbrace`/`\underbrace`: a stretchy horizontal brace over or under
+/// its body.
+fn make_brace(
+    body: &[Item],
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+    under: bool,
+) -> Node {
+    let scalar = if under { 0x23DF_u32 } else { 0x23DE_u32 };
+    make_stretchy_accent(body, style, fonts, params, &[scalar], under)
+}
+
+/// `\overrightarrow`/`\overleftarrow`/`\overleftrightarrow` and their
+/// under counterparts: a stretchy arrow accent over or under its body.
+fn make_arrow_accent(
+    body: &[Item],
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+    arrow: crate::atom::ArrowAccent,
+    under: bool,
+) -> Node {
+    make_stretchy_accent(body, style, fonts, params, arrow.candidates(under), under)
+}
+
+/// `\xrightarrow`/`\xleftarrow`: an extensible relation arrow with optional
+/// labels above and below it.  The labels are laid out through the operator
+/// limit machinery so that the arrow and labels share one width.
+fn make_x_arrow(
+    arrow: crate::atom::ArrowAccent,
+    above: &[Item],
+    below: &[Item],
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Node {
+    let above_box = (!above.is_empty()).then(|| clean_box_items(above, style.sup(), fonts, params));
+    let below_box = (!below.is_empty()).then(|| clean_box_items(below, style.sub(), fonts, params));
+    let label_width = above_box
+        .iter()
+        .chain(below_box.iter())
+        .map(|boxed| boxed.dims().width)
+        .max()
+        .unwrap_or(0);
+    let body = make_relation_arrow(arrow, label_width, style, fonts);
+    if above.is_empty() && below.is_empty() {
+        return body;
+    }
+    let atom = Atom {
+        class: Class::Ord,
+        nucleus: Nucleus::Empty,
+        sub: (!below.is_empty()).then(|| Script::List(below.to_vec())),
+        sup: (!above.is_empty()).then(|| Script::List(above.to_vec())),
+        limits: Limits::Always,
+    };
+    limit_box(&atom, body, 0, style, fonts, params)
+}
+
+/// An extensible relation arrow, falling back to the TFM rule when family
+/// two has no MATH arrow glyph.
+fn make_relation_arrow(
+    arrow: crate::atom::ArrowAccent,
+    width: Scaled,
+    style: Style,
+    fonts: &impl MathFonts,
+) -> Node {
+    if let Some((id, tfm)) = fonts
+        .font(style.size(), 2)
+        .filter(|(_, tfm)| tfm.has_math())
+    {
+        if let Some((glyph, info)) = stretchy_accent_glyph(tfm, arrow.relation_candidates()) {
+            return stretchy_accent_node(id, tfm, glyph, info, width);
+        }
+    }
+    let rule = extension_param(fonts, style.size(), RULE_THICKNESS);
+    Node::HList(HList::packed(
+        vec![Node::Rule(Rule::new(width, rule, 0))],
+        Target::Natural,
+    ))
+}
+
+/// `\sideset{pre}{post}{base}`: the pre- and post-script lists kept beside
+/// the base box, which is itself laid out at the current style.
+fn make_sideset(
+    pre: &[Item],
+    post: &[Item],
+    base: &[Item],
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+) -> Node {
+    let mut list = Vec::new();
+    if !pre.is_empty() {
+        list.push(Node::HList(nested(pre, style, fonts, params)));
+    }
+    list.push(Node::HList(nested(base, style, fonts, params)));
+    if !post.is_empty() {
+        list.push(Node::HList(nested(post, style, fonts, params)));
+    }
+    Node::HList(HList::packed(list, Target::Natural))
+}
+
+/// `\widecheck`/`\widebreve`/`\wideoverbar`: a stretchy non-arrow accent
+/// over the body.
+fn make_wide_accent(
+    body: &[Item],
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+    accent: crate::atom::WideAccentKind,
+) -> Node {
+    make_stretchy_accent(body, style, fonts, params, accent.scalars(), false)
+}
+
+/// Resolve the first glyph of the stretchy accent candidate list that exists
+/// in the font.
+fn stretchy_accent_glyph(
+    tfm: &dyn Metrics,
+    scalars: &[u32],
+) -> Option<(u16, prelum_font_tfm::CharInfo)> {
+    scalars.iter().find_map(|&scalar| {
+        tfm.math_glyph(scalar)
+            .filter(|&glyph| glyph != 0 && tfm.char_info(glyph).is_some())
+            .or_else(|| {
+                u16::try_from(scalar)
+                    .ok()
+                    .filter(|&glyph| glyph != 0 && tfm.char_info(glyph).is_some())
+            })
+            .and_then(|glyph| tfm.char_info(glyph).map(|info| (glyph, info)))
+    })
+}
+
+/// The box for a stretchy accent glyph, choosing a MATH horizontal variant
+/// or assembly when the font supplies one.
+fn stretchy_accent_node(
+    id: u16,
+    tfm: &dyn Metrics,
+    glyph: u16,
+    info: prelum_font_tfm::CharInfo,
+    width: Scaled,
+) -> Node {
+    match ot_larger_accent(id, tfm, glyph, info, width) {
+        OtAccent::Glyph { code, info } => Node::HList(char_box(id, code, info)),
+        OtAccent::Assembly { node } => node,
+    }
+}
+
+/// A stretchy horizontal accent selected from `scalars` with the MATH glyph
+/// variants/assembly, falling back to the TFM over/under rule.
+fn make_stretchy_accent(
+    body: &[Item],
+    style: Style,
+    fonts: &impl MathFonts,
+    params: &Parameters,
+    scalars: &[u32],
+    under: bool,
+) -> Node {
+    let fallback = || {
+        if under {
+            make_under(body, style, fonts, params)
+        } else {
+            make_over(body, style, fonts, params)
+        }
+    };
+    let Some((id, tfm)) = fonts
+        .font(style.size(), 2)
+        .filter(|(_, tfm)| tfm.has_math())
+    else {
+        return fallback();
+    };
+    let Some((glyph, info)) = stretchy_accent_glyph(tfm, scalars) else {
+        return fallback();
+    };
+    let body_box = clean_box_items(
+        body,
+        if under { style } else { style.cramped() },
+        fonts,
+        params,
+    );
+    let body_dims = body_box.dims();
+    let body_width = body_dims.width;
+    let body_height = body_dims.height;
+    let mut accent = stretchy_accent_node(id, tfm, glyph, info, body_width);
+    let accent_width = accent.dims().width;
+    accent.set_shift(half(body_width - accent_width));
+    if let Some(dims) = any_box_dims_mut(&mut accent) {
+        dims.width = 0;
+    }
+    if under {
+        let list = vec![body_box, accent];
+        let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
+        let depth = v.dims.height + v.dims.depth - body_height;
+        v.dims = Dimensions::new(body_width, body_height, depth);
+        Node::VList(v)
+    } else {
+        let base_height = tfm
+            .math_constant(6)
+            .or_else(|| tfm.mathsy_param(4))
+            .unwrap_or(0);
+        let delta = if body_height < base_height {
+            body_height
+        } else {
+            base_height
+        };
+        let list = vec![accent, Node::Kern(-delta), body_box];
+        let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
+        v.dims.width = body_width;
+        if v.dims.height < body_height {
+            v.list.insert(0, Node::Kern(body_height - v.dims.height));
+            v.dims.height = body_height;
+        }
+        Node::VList(v)
+    }
+}
+
 /// `overbar` (tex.web:13884): a rule over a box, with a kern of clearance
-/// under it and a thickness of space above it.
-fn overbar(body: &mut HList, clearance: Scaled, thickness: Scaled) -> Node {
-    let width = body.dims.width;
+/// under it and `extra_ascender` of space above it.
+fn overbar(body: &Node, clearance: Scaled, thickness: Scaled, extra_ascender: Scaled) -> Node {
+    let width = body.dims().width;
     let list = vec![
-        Node::Kern(thickness),
-        Node::Rule(Rule::new(width, thickness, 0)),
+        Node::Kern(extra_ascender),
+        Node::Rule(Rule::new(NULL_DIMEN, thickness, 0)),
         Node::Kern(clearance),
-        Node::HList(body.clone()),
+        body.clone(),
     ];
     let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
     v.dims.width = width;
@@ -1974,25 +2805,56 @@ fn overbar(body: &mut HList, clearance: Scaled, thickness: Scaled) -> Node {
 }
 
 /// `rebox` (tex.web:14072): a box widened or narrowed to `width`.
-fn rebox(mut boxed: HList, width: Scaled) -> HList {
-    if boxed.dims.width == width {
+fn rebox(boxed: Node, width: Scaled) -> Node {
+    rebox_aligned(boxed, width, FractionAlign::Center)
+}
+
+/// `rebox` with the content flush left, centered or flush right in the new
+/// width.
+fn rebox_aligned(mut boxed: Node, width: Scaled, align: FractionAlign) -> Node {
+    let dims = boxed.dims();
+    if dims.width == width {
         return boxed;
     }
-    // `rebox` (tex.web:14072): the narrower half is centered under the bar by
-    // putting `\hss` glue on both sides and packing to the common width.
-    if boxed.list.is_empty() {
-        boxed.dims.width = width;
+    let empty = match &boxed {
+        Node::HList(h) => h.list.is_empty(),
+        Node::VList(v) => v.list.is_empty(),
+        _ => false,
+    };
+    if empty {
+        box_dims_mut(&mut boxed).width = width;
         return boxed;
     }
-    let dims = boxed.dims;
-    let mut list = Vec::with_capacity(boxed.list.len() + 2);
-    list.push(Node::glue(hss_glue()));
-    list.extend(boxed.list);
-    list.push(Node::glue(hss_glue()));
-    boxed = HList::packed(list, Target::To(width));
-    boxed.dims.height = dims.height;
-    boxed.dims.depth = dims.depth;
-    boxed
+    if let Node::VList(v) = boxed {
+        boxed = Node::HList(HList::packed(vec![Node::VList(v)], Target::Natural));
+    }
+    let Node::HList(mut h) = boxed else {
+        unreachable!("a vlist was already packed into an hlist");
+    };
+    let dims = h.dims;
+    // A lone character box carries its italic correction in its width; make
+    // it explicit with a compensating kern before aligning (tex.web:14080).
+    if let [Node::Glyph(glyph)] = h.list.as_slice() {
+        let character_width = glyph.dims.width;
+        if character_width != dims.width {
+            h.list.push(Node::Kern(dims.width - character_width));
+        }
+    }
+    let mut list = Vec::with_capacity(h.list.len() + 2);
+    if align == FractionAlign::Right {
+        list.push(Node::glue(hss_glue()));
+    }
+    list.extend(h.list);
+    if align != FractionAlign::Right {
+        list.push(Node::glue(hss_glue()));
+    }
+    if align == FractionAlign::Center {
+        list.insert(0, Node::glue(hss_glue()));
+    }
+    let mut packed = HList::packed(list, Target::To(width));
+    packed.dims.height = dims.height;
+    packed.dims.depth = dims.depth;
+    Node::HList(packed)
 }
 
 /// `\hss`: glue with no natural width and one point of stretch and shrink
@@ -2014,35 +2876,77 @@ fn clean_box_items(
     style: Style,
     fonts: &impl MathFonts,
     params: &Parameters,
-) -> HList {
-    nested(items, style, fonts, params)
+) -> Node {
+    clean_box_from_list(nested(items, style, fonts, params))
 }
 
 /// `clean_box` (tex.web:14173): a script field set at `style`, with no shift.
-fn clean_box(field: &Script, style: Style, fonts: &impl MathFonts, params: &Parameters) -> HList {
-    let mut boxed = match field {
+fn clean_box(field: &Script, style: Style, fonts: &impl MathFonts, params: &Parameters) -> Node {
+    let boxed = match field {
         Script::Char(ch) => {
             let atom = Atom::new(Class::Ord, Nucleus::Char(*ch));
             nested(&[Item::Atom(atom)], style, fonts, params)
         }
         Script::List(items) => nested(items, style, fonts, params),
     };
-    // @<Simplify a trivial box@> (tex.web:14202): the italic correction
-    // after a lone character is not needed inside the box.  The width it
-    // made stays in the dimensions.
-    if matches!(boxed.list.as_slice(), [Node::Glyph(_), Node::Kern(_)]) {
-        boxed.list.pop();
+    clean_box_from_list(boxed)
+}
+
+/// `clean_box` on a single box node, the `sub_box` branch (tex.web:14180).
+fn clean_box_node(node: Node) -> Node {
+    match node {
+        Node::HList(h) if h.shift == 0 => simplify_clean_box(Node::HList(h)),
+        Node::VList(v) if v.shift == 0 => simplify_clean_box(Node::VList(v)),
+        other => simplify_clean_box(Node::HList(HList::packed(vec![other], Target::Natural))),
     }
+}
+
+fn clean_box_from_list(boxed: HList) -> Node {
     // `(link(q)=null) and (type(q)<=vlist_node) and (shift_amount(q)=0)`:
     // the field is one unshifted box, which is already clean, so TeX uses it
     // rather than packing another hbox around it (tex.web:14193).  A
     // `\mbox` in a superscript therefore stays one box deep.
-    if let [Node::HList(inner)] = boxed.list.as_slice() {
-        if inner.shift == 0 {
-            return inner.clone();
+    if let [node] = boxed.list.as_slice() {
+        match node {
+            Node::HList(inner) if inner.shift == 0 => {
+                return simplify_clean_box(Node::HList(inner.clone()));
+            }
+            Node::VList(inner) if inner.shift == 0 => {
+                return simplify_clean_box(Node::VList(inner.clone()));
+            }
+            _ => {}
         }
     }
-    boxed
+    simplify_clean_box(Node::HList(boxed))
+}
+
+/// @<Simplify a trivial box@> (tex.web:14202): the italic correction after
+/// a lone character is not needed inside the box; the width it made stays
+/// in the dimensions.
+fn simplify_clean_box(mut node: Node) -> Node {
+    if let Node::HList(h) = &mut node {
+        if matches!(h.list.as_slice(), [Node::Glyph(_), Node::Kern(_)]) {
+            h.list.pop();
+        }
+    }
+    node
+}
+
+/// The dimensions of a box node as a mutable reference.
+fn box_dims_mut(node: &mut Node) -> &mut Dimensions {
+    match node {
+        Node::HList(h) => &mut h.dims,
+        Node::VList(v) => &mut v.dims,
+        _ => unreachable!("a clean box is an hlist or vlist"),
+    }
+}
+
+fn any_box_dims_mut(node: &mut Node) -> Option<&mut Dimensions> {
+    match node {
+        Node::HList(h) => Some(&mut h.dims),
+        Node::VList(v) => Some(&mut v.dims),
+        _ => None,
+    }
 }
 
 /// Whether the nodes of a nucleus are a single character, which is what
@@ -2074,6 +2978,33 @@ const DELIM1: usize = 19; // mathsy(20)
 const DELIM2: usize = 20; // mathsy(21)
 pub(crate) const AXIS_HEIGHT: usize = 21; // mathsy(22)
 const RULE_THICKNESS: usize = 7; // mathex(8)
+const OT_AXIS_HEIGHT: usize = 5; // axisHeight
+const OT_UPPER_LIMIT_GAP_MIN: usize = 18; // upperLimitGapMin
+const OT_UPPER_LIMIT_BASELINE_RISE_MIN: usize = 19; // upperLimitBaselineRiseMin
+const OT_LOWER_LIMIT_GAP_MIN: usize = 20; // lowerLimitGapMin
+const OT_LOWER_LIMIT_BASELINE_DROP_MIN: usize = 21; // lowerLimitBaselineDropMin
+const OT_STACK_TOP_SHIFT_UP: usize = 22; // stackTopShiftUp
+const OT_STACK_GAP_MIN: usize = 26; // stackGapMin
+const OT_STACK_DISPLAY_STYLE_GAP_MIN: usize = 27; // stackDisplayStyleGapMin
+const OT_FRACTION_NUMERATOR_SHIFT_UP: usize = 32; // fractionNumeratorShiftUp
+const OT_FRACTION_NUMERATOR_DISPLAY_STYLE_SHIFT_UP: usize = 33; // fractionNumeratorDisplayStyleShiftUp
+const OT_FRACTION_DENOMINATOR_SHIFT_DOWN: usize = 34; // fractionDenominatorShiftDown
+const OT_FRACTION_DENOMINATOR_DISPLAY_STYLE_SHIFT_DOWN: usize = 35; // fractionDenominatorDisplayStyleShiftDown
+const OT_FRACTION_NUMERATOR_GAP_MIN: usize = 36; // fractionNumeratorGapMin
+const OT_FRACTION_NUMERATOR_DISPLAY_STYLE_GAP_MIN: usize = 37; // fractionNumDisplayStyleGapMin
+const OT_FRACTION_RULE_THICKNESS: usize = 38; // fractionRuleThickness
+const OT_FRACTION_DENOMINATOR_GAP_MIN: usize = 39; // fractionDenominatorGapMin
+const OT_FRACTION_DENOMINATOR_DISPLAY_STYLE_GAP_MIN: usize = 40; // fractionDenomDisplayStyleGapMin
+const OT_OVERBAR_VERTICAL_GAP: usize = 43; // overbarVerticalGap
+const OT_OVERBAR_RULE_THICKNESS: usize = 44; // overbarRuleThickness
+const OT_OVERBAR_EXTRA_ASCENDER: usize = 45; // overbarExtraAscender
+const OT_UNDERBAR_VERTICAL_GAP: usize = 46; // underbarVerticalGap
+const OT_UNDERBAR_RULE_THICKNESS: usize = 47; // underbarRuleThickness
+const OT_UNDERBAR_EXTRA_DESCENDER: usize = 48; // underbarExtraDescender
+const OT_RADICAL_EXTRA_ASCENDER: usize = 52; // radicalExtraAscender
+const OT_RADICAL_KERN_BEFORE_DEGREE: usize = 53; // radicalKernBeforeDegree
+const OT_RADICAL_KERN_AFTER_DEGREE: usize = 54; // radicalKernAfterDegree
+const OT_RADICAL_DEGREE_BOTTOM_RAISE_PERCENT: usize = 55; // radicalDegreeBottomRaisePercent
 const BIG_OP_SPACING1: usize = 8; // mathex(9)
 const BIG_OP_SPACING2: usize = 9; // mathex(10)
 const BIG_OP_SPACING3: usize = 10; // mathex(11)
@@ -2082,13 +3013,13 @@ const BIG_OP_SPACING5: usize = 12; // mathex(13)
 
 /// A math-symbol parameter: family two at `size` (tex.web:13816).
 pub(crate) fn symbol_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
-    fonts.param(size, 2, index).unwrap_or(0)
+    fonts.mathsy_param(size, 2, index).unwrap_or(0)
 }
 
 /// A math-extension parameter: family three at the current size
 /// (tex.web:13841).
 pub(crate) fn extension_param(fonts: &impl MathFonts, size: Size, index: usize) -> Scaled {
-    fonts.param(size, 3, index).unwrap_or(0)
+    fonts.mathex_param(size, 3, index).unwrap_or(0)
 }
 
 /// `half` (tex.web:14489): `(x+1) div 2`, with TeX's floor division.

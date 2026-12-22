@@ -74,6 +74,20 @@ pub trait MathFonts {
             .and_then(|(_, metrics)| metrics.param(index))
     }
 
+    /// Family two's math-symbol parameter.  For an OpenType math font this
+    /// maps the TFM parameter index to the MATH table constant, as XeTeX does.
+    fn mathsy_param(&self, size: Size, family: u8, index: usize) -> Option<Scaled> {
+        self.font(size, family)
+            .and_then(|(_, metrics)| metrics.mathsy_param(index))
+    }
+
+    /// Family three's math-extension parameter, mapped the same way for an
+    /// OpenType math font.
+    fn mathex_param(&self, size: Size, family: u8, index: usize) -> Option<Scaled> {
+        self.font(size, family)
+            .and_then(|(_, metrics)| metrics.mathex_param(index))
+    }
+
     /// The font `\text` sets its characters in, at `size`.
     ///
     /// TeX has no single text font for a formula -- `\text` uses whatever
