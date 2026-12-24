@@ -75,6 +75,19 @@ fn rule_success_a_kern_is_in_points() {
 }
 
 #[test]
+fn rule_success_an_explicit_kern_keeps_its_subtype_tag() {
+    let nodes = set(r"\kern 2pt", Style::Text);
+    assert!(
+        matches!(
+            nodes.as_slice(),
+            [Node::Tag(tag), Node::Kern(width)]
+                if *tag == prelum_box::KERN_TAG_EXPLICIT && *width == 2 * 65_536
+        ),
+        "{nodes:?}"
+    );
+}
+
+#[test]
 fn rule_success_a_mu_skip_keeps_its_stretch_and_shrink() {
     let nodes = set(r"\mskip 3mu plus 2mu minus 1mu", Style::Text);
     assert_eq!(glues(&nodes), vec![Glue::new(109_224, 2 * 36_408, 36_408)]);
@@ -116,7 +129,7 @@ fn rule_success_explicit_spacing_is_read_as_an_item() {
         .expect("the formula parses")
         .items()
         .to_vec();
-    assert!(matches!(items.as_slice(), [Item::Kern(65_536)]));
+    assert!(matches!(items.as_slice(), [Item::ExplicitKern(65_536)]));
 
     let items = Formula::parse(r"\nonscript")
         .expect("the formula parses")

@@ -85,7 +85,7 @@ fn write_item(out: &mut String, item: &Item, style: &mut Style) {
             );
         }
         Item::MuKern(kern) => write_em_space(out, *kern),
-        Item::Kern(kern) => {
+        Item::Kern(kern) | Item::ExplicitKern(kern) => {
             let _ = write!(
                 out,
                 "<mspace width=\"{:.4}pt\"/>",

@@ -639,6 +639,9 @@ pub enum Item {
     MuKern(Scaled),
     /// A kern in scaled points.
     Kern(Scaled),
+    /// An explicit `\kern` in scaled points; it keeps the `explicit` kern
+    /// subtype through `mlist_to_hlist` (`\kern` vs ligature kern).
+    ExplicitKern(Scaled),
     /// `\nonscript`: a zero-width glue that drops the glue or kern after it
     /// in script styles (tex.web:14391).
     NonScript,

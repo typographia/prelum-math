@@ -896,7 +896,7 @@ impl Parser<'_> {
             "thickspace" => Ok(Some(Item::MuGlue(Glue::new(5 * 65536, 5 * 65536, 0)))),
             "mskip" => self.mu_glue().map(Item::MuGlue).map(Some),
             "mkern" => self.mu_dimension("a mu kern").map(Item::MuKern).map(Some),
-            "kern" => self.dimension("a kern").map(Item::Kern).map(Some),
+            "kern" => self.dimension("a kern").map(Item::ExplicitKern).map(Some),
             "nonscript" => Ok(Some(Item::NonScript)),
             "frac" => self
                 .fraction(Bar::Default, None, FractionAlign::Center)

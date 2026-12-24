@@ -11,7 +11,8 @@
 //! space the table asks for and turning every nucleus into nodes.
 
 use prelum_box::{
-    Dimensions, Glue, Glyph, HList, Node, Order, Rule, Scaled, Target, VList, MAX_DIMEN, NULL_DIMEN,
+    Dimensions, Glue, Glyph, HList, Node, Order, Rule, Scaled, Target, VList, KERN_TAG_EXPLICIT,
+    MAX_DIMEN, NULL_DIMEN,
 };
 use prelum_font::{MathDirection, MathKernSide, Metrics, Piece};
 use prelum_font_tfm::Tag;
@@ -178,7 +179,11 @@ fn mlist_to_hlist_measured(
             suppress_next = false;
             if matches!(
                 item,
-                Item::MuGlue(_) | Item::MuKern(_) | Item::Kern(_) | Item::Glue(_)
+                Item::MuGlue(_)
+                | Item::MuKern(_)
+                | Item::Kern(_)
+                | Item::ExplicitKern(_)
+                | Item::Glue(_)
             ) {
                 continue;
             }
@@ -260,6 +265,10 @@ fn mlist_to_hlist_measured(
             Item::Leaders(leaders) => list.push(Node::Leaders(leaders.clone())),
             Item::MuKern(kern) => list.push(Node::Kern(mu_mult(*kern, cur_mu(style, fonts)))),
             Item::Kern(kern) => list.push(Node::Kern(*kern)),
+            Item::ExplicitKern(kern) => {
+                list.push(Node::Tag(KERN_TAG_EXPLICIT));
+                list.push(Node::Kern(*kern));
+            }
             Item::NonScript => {
                 // The node itself is zero-width; only its effect on the
                 // following glue or kern matters (tex.web:14405).

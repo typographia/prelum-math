@@ -424,6 +424,10 @@ fn encode_item(h: &mut KeyHasher, item: &Item) {
             h.u8(8);
             h.i32(*width);
         }
+        Item::ExplicitKern(width) => {
+            h.u8(13);
+            h.i32(*width);
+        }
         Item::NonScript => h.u8(9),
         Item::Middle(delimiter) => {
             h.u8(10);
