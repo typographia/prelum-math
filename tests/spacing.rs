@@ -85,6 +85,16 @@ fn rule_success_an_explicit_kern_keeps_its_subtype_tag() {
         ),
         "{nodes:?}"
     );
+    // `math_kern` gives a mu kern the explicit subtype too (tex.web:14128).
+    let nodes = set(r"\mkern 3mu", Style::Text);
+    assert!(
+        matches!(
+            nodes.as_slice(),
+            [Node::Tag(tag), Node::Kern(width)]
+                if *tag == prelum_box::KERN_TAG_EXPLICIT && *width == 109_224
+        ),
+        "{nodes:?}"
+    );
 }
 
 #[test]

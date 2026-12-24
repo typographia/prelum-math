@@ -263,7 +263,13 @@ fn mlist_to_hlist_measured(
             Item::MuGlue(glue) => list.push(Node::Glue(math_glue(*glue, cur_mu(style, fonts)))),
             Item::Glue(glue) => list.push(Node::Glue(*glue)),
             Item::Leaders(leaders) => list.push(Node::Leaders(leaders.clone())),
-            Item::MuKern(kern) => list.push(Node::Kern(mu_mult(*kern, cur_mu(style, fonts)))),
+            // `math_kern` converts a mu kern to scaled points and sets its
+            // subtype to explicit (tex.web:14128), so show_box prints it as
+            // `\kern N`.
+            Item::MuKern(kern) => {
+                list.push(Node::Tag(KERN_TAG_EXPLICIT));
+                list.push(Node::Kern(mu_mult(*kern, cur_mu(style, fonts))));
+            }
             Item::Kern(kern) => list.push(Node::Kern(*kern)),
             Item::ExplicitKern(kern) => {
                 list.push(Node::Tag(KERN_TAG_EXPLICIT));
