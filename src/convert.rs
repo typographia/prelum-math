@@ -1841,6 +1841,7 @@ fn make_accent(
     };
     let skew = accent_skew(atom, style, fonts);
     let mut x = nested(body, style.cramped(), fonts, params);
+    simplify_clean_hlist(&mut x);
     let width = x.dims.width;
     let mut height = x.dims.height;
 
@@ -2981,11 +2982,15 @@ fn clean_box_from_list(boxed: HList) -> Node {
 /// in the dimensions.
 fn simplify_clean_box(mut node: Node) -> Node {
     if let Node::HList(h) = &mut node {
-        if matches!(h.list.as_slice(), [Node::Glyph(_), Node::Kern(_)]) {
-            h.list.pop();
-        }
+        simplify_clean_hlist(h);
     }
     node
+}
+
+fn simplify_clean_hlist(h: &mut HList) {
+    if matches!(h.list.as_slice(), [Node::Glyph(_), Node::Kern(_)]) {
+        h.list.pop();
+    }
 }
 
 /// The dimensions of a box node as a mutable reference.

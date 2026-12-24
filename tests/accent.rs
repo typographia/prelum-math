@@ -29,7 +29,7 @@ fn word(width: u8, italic: u8, height: u8, depth: u8, tag: u8, remainder: u8) ->
 /// are quarter ems, by index.
 fn font() -> Tfm {
     let chars = 128;
-    let (nw, nh, nd, ni, nl, nk, ne, np) = (4, 3, 2, 1, 1, 1, 0, 22);
+    let (nw, nh, nd, ni, nl, nk, ne, np) = (4, 3, 2, 2, 1, 1, 0, 22);
     let lf = 6 + 18 + chars + nw + nh + nd + ni + nl + nk + ne + np;
     let mut b = vec![0u8; lf * 4];
     for (i, v) in [
@@ -46,6 +46,7 @@ fn font() -> Tfm {
     let char_at = 24 + 18 * 4;
     for (code, info) in [
         (0x32_u16, word(2, 0, 1, 0, 0, 0)), // `2`: a quarter em each way
+        (0x49, word(1, 1, 2, 0, 0, 0)),     // `I`: half an em, italic correction
         (0x5E, word(2, 0, 1, 0, 2, 0x5F)),  // the hat: narrower, then wider
         (0x5F, word(3, 0, 1, 0, 0, 0)),     // the wide hat
         (0x61, word(1, 0, 2, 1, 0, 0)),     // `a`: half an em, a quarter deep
@@ -66,7 +67,9 @@ fn font() -> Tfm {
     put32(&mut b, height_at + 8, 0x0008_0000); // 0.5em
     let depth_at = height_at + nh * 4;
     put32(&mut b, depth_at + 4, 0x0004_0000); // 0.25em
-    let lig_at = depth_at + nd * 4 + ni * 4;
+    let italic_at = depth_at + nd * 4;
+    put32(&mut b, italic_at + 4, 0x0002_0000); // 0.125em italic correction
+    let lig_at = italic_at + ni * 4;
     // `x` + skew character -> kern 0, then stop.
     put32(&mut b, lig_at, 0x807F_8000);
     let kern_at = lig_at + nl * 4;
@@ -145,6 +148,16 @@ fn rule_success_an_accent_is_centered_over_its_body() {
     assert_eq!(v.dims.width, 327_680);
     assert_eq!(v.dims.height, 327_680);
     assert_eq!(v.dims.depth, 163_840);
+}
+
+#[test]
+fn rule_success_a_clean_accent_body_drops_the_italic_correction_kern() {
+    let v = accent(r"\hat I");
+    let Some(Node::HList(body)) = v.list.last() else {
+        panic!("the accent body is an hbox");
+    };
+    assert_eq!(body.list.len(), 1, "the lone glyph keeps no italic kern");
+    assert_eq!(body.dims.width, 409_600, "the kern still widened the box");
 }
 
 #[test]
