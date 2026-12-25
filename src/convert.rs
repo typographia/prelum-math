@@ -225,7 +225,7 @@ fn mlist_to_hlist_measured(
                         style,
                         fonts,
                         params,
-                        is_math_text_char(items, index),
+                        atom.math_text_char,
                     );
                 }
                 if scripts {
@@ -426,39 +426,6 @@ fn ligate(items: &mut Vec<Item>, style: Style, fonts: &impl MathFonts) {
     }
 }
 
-/// `make_ord` turns a character into `math_text_char` when the atom after it
-/// is an ord..punct noad of the same family (tex.web:14766).  A text font
-/// then drops the character's italic correction, because the character is
-/// mid-word (tex.web:14866).  A math font has no interword space and keeps
-/// it.
-fn is_math_text_char(items: &[Item], index: usize) -> bool {
-    let Some(Item::Atom(atom)) = items.get(index) else {
-        return false;
-    };
-    if atom.sub.is_some() || atom.sup.is_some() {
-        return false;
-    }
-    let Nucleus::Char(here) = &atom.nucleus else {
-        return false;
-    };
-    let Some(Item::Atom(next)) = items.get(index + 1) else {
-        return false;
-    };
-    if !matches!(
-        next.class,
-        Class::Ord
-            | Class::Op
-            | Class::Bin
-            | Class::Rel
-            | Class::Open
-            | Class::Close
-            | Class::Punct
-    ) {
-        return false;
-    }
-    matches!(&next.nucleus, Nucleus::Char(other) if other.family == here.family)
-}
-
 /// `make_ord` (tex.web:14759): one ligature or kern between the atom at `at`
 /// and the one after it.
 ///
@@ -467,6 +434,9 @@ fn is_math_text_char(items: &[Item], index: usize) -> bool {
 /// the last two are either a kern index or a ligature operation.  Returns
 /// true when the instruction asks for the pair to be looked at again.
 fn make_ord(items: &mut Vec<Item>, at: usize, style: Style, fonts: &impl MathFonts) -> bool {
+    if let Some(Item::Atom(atom)) = items.get_mut(at) {
+        atom.math_text_char = false;
+    }
     let (family, q_code) = match items.get(at) {
         Some(Item::Atom(atom)) if atom.sub.is_none() && atom.sup.is_none() => match atom.nucleus {
             Nucleus::Char(ch) => (ch.family, ch.ch),
@@ -496,6 +466,9 @@ fn make_ord(items: &mut Vec<Item>, at: usize, style: Style, fonts: &impl MathFon
         )
     {
         return false;
+    }
+    if let Some(Item::Atom(atom)) = items.get_mut(at) {
+        atom.math_text_char = true;
     }
     let Ok(q_code) = u16::try_from(q_code) else {
         return false;
@@ -635,6 +608,12 @@ fn effective_classes(items: &[Item]) -> Vec<Class> {
             classes[i - 1] = Class::Ord;
         }
         previous = class;
+    }
+    // `@<Convert a final bin_noad to an ord_noad@>` (tex.web:14350): after
+    // the loop a binary operator at the end of the list is ordinary.
+    if classes.last() == Some(&Class::Bin) {
+        let last = classes.len() - 1;
+        classes[last] = Class::Ord;
     }
     classes
 }
@@ -1855,10 +1834,9 @@ fn make_accent(
         _ => body.as_slice(),
     };
     let skew = accent_skew(atom, style, fonts);
-    let mut x = nested(body, style.cramped(), fonts, params);
-    simplify_clean_hlist(&mut x);
-    let width = x.dims.width;
-    let mut height = x.dims.height;
+    let mut x = clean_box_from_list(nested(body, style.cramped(), fonts, params));
+    let width = x.dims().width;
+    let mut height = x.dims().height;
 
     let math_accent = tfm.has_math() || tfm.math_constant(6).is_some();
     // A larger accent is used when the font offers one no wider than the
@@ -1916,10 +1894,11 @@ fn make_accent(
                 sub: atom.sub.clone(),
                 sup: atom.sup.clone(),
                 limits: Limits::Normal,
+                math_text_char: false,
             };
-            x = nested(&[Item::Atom(inner)], style, fonts, params);
-            delta += x.dims.height - height;
-            height = x.dims.height;
+            x = clean_box_from_list(nested(&[Item::Atom(inner)], style, fonts, params));
+            delta += x.dims().height - height;
+            height = x.dims().height;
             consumed = true;
         }
     }
@@ -1954,16 +1933,16 @@ fn make_accent(
     if let Some(dims) = any_box_dims_mut(&mut accent_box) {
         dims.width = 0;
     }
-    let body_width = x.dims.width;
+    let body_width = x.dims().width;
     let mut v = if *bottom {
-        let body_height = x.dims.height;
-        let list = vec![Node::HList(x), accent_box];
+        let body_height = x.dims().height;
+        let list = vec![x, accent_box];
         let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
         let total = v.dims.height + v.dims.depth;
         v.dims = Dimensions::new(body_width, body_height, total - body_height);
         v
     } else {
-        let list = vec![accent_box, Node::Kern(-delta), Node::HList(x)];
+        let list = vec![accent_box, Node::Kern(-delta), x];
         let mut v = VList::packed(list, Target::Natural, MAX_DIMEN);
         v.dims.width = body_width;
         if v.dims.height < height {
@@ -2700,6 +2679,7 @@ fn make_x_arrow(
         sub: (!below.is_empty()).then(|| Script::List(below.to_vec())),
         sup: (!above.is_empty()).then(|| Script::List(above.to_vec())),
         limits: Limits::Always,
+        math_text_char: false,
     };
     limit_box(&atom, body, 0, style, fonts, params)
 }

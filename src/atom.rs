@@ -584,6 +584,9 @@ pub struct Atom {
     pub sup: Option<Script>,
     /// Where an operator puts its scripts.
     pub limits: Limits,
+    /// `math_text_char` (tex.web:14770): the atom was seen next to another
+    /// character of its family, so a text font drops its italic correction.
+    pub math_text_char: bool,
 }
 
 impl Atom {
@@ -596,6 +599,7 @@ impl Atom {
             sub: None,
             sup: None,
             limits: Limits::Normal,
+            math_text_char: false,
         }
     }
 

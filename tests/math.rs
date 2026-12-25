@@ -180,28 +180,48 @@ fn rule_failure_a_thin_space_is_inserted_in_every_style_1() {
 
 #[test]
 fn rule_success_a_bin_after_an_operator_is_ordinary() {
-    // Bin, Bin: the second one cannot stand after a binary operator, so it
-    // becomes ordinary and the pair gets a medium space instead of nothing.
+    // Op, Bin: the binary operator cannot stand after an operator, so it
+    // becomes ordinary and the pair gets the operator-to-ordinary thin space.
+    let nodes = set(
+        &[atom(Class::Op, b'+'), atom(Class::Bin, b'+')],
+        Style::Text,
+    );
+    let glues = glues(&nodes);
+    assert_eq!(glues.len(), 1);
+    assert_eq!(glues[0].name, Some(&b"thinmuskip"[..]));
+    assert_eq!(glues[0].width, 109_224);
+}
+
+#[test]
+fn a_final_bin_becomes_ordinary() {
+    // Bin, Bin at the end: the first sees r_type=op_noad and becomes
+    // ordinary, the second stays binary through the loop and the final
+    // rewrite makes it ordinary too (tex.web:14350), so there is no space
+    // between two adjacent binary operators (`$++$` is "++").
     let nodes = set(
         &[atom(Class::Bin, b'+'), atom(Class::Bin, b'+')],
         Style::Text,
     );
-    let glues = glues(&nodes);
-    assert_eq!(glues.len(), 1);
-    assert_eq!(glues[0].width, 145_632);
+    assert!(glues(&nodes).is_empty());
 }
 
 #[test]
 fn rule_failure_a_bin_after_an_operator_is_ordinary_1() {
-    // Ord, Bin: an ordinary atom can precede a binary operator, so the bin
-    // stays binary and the table's digit 3 applies.
+    // Ord, Bin, Ord: an ordinary atom can precede a binary operator, so the
+    // bin stays binary and the table's digit 3 applies on both sides.  The
+    // trailing Ord keeps the final-bin rewrite from hiding it.
     let nodes = set(
-        &[atom(Class::Ord, b'b'), atom(Class::Bin, b'+')],
+        &[
+            atom(Class::Ord, b'b'),
+            atom(Class::Bin, b'+'),
+            atom(Class::Ord, b'b'),
+        ],
         Style::Text,
     );
     let glues = glues(&nodes);
-    assert_eq!(glues.len(), 1);
+    assert_eq!(glues.len(), 2);
     assert_eq!(glues[0].name, Some(&b"medmuskip"[..]));
+    assert_eq!(glues[1].name, Some(&b"medmuskip"[..]));
 }
 
 #[test]
