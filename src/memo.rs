@@ -412,6 +412,7 @@ fn encode_item(h: &mut KeyHasher, item: &Item) {
                 prelum_box::LeaderKind::Normal => 0,
                 prelum_box::LeaderKind::Centered => 1,
                 prelum_box::LeaderKind::Expanded => 2,
+                prelum_box::LeaderKind::Global => 3,
             });
             encode_glue(h, &leaders.glue);
             encode_node_debug(h, &leaders.leader);
