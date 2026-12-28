@@ -42,15 +42,33 @@ pub enum Class {
 pub struct MathChar {
     /// The font family, 0..=15.
     pub family: u8,
-    /// The character code.
+    /// The character code: a TFM slot or a Unicode scalar before the
+    /// style's font maps it to a glyph id.
     pub ch: u32,
+    /// A glyph id already resolved by a previous layout step (a MATH
+    /// variant or a TFM list-tag enlargement), bypassing the style's cmap.
+    pub(crate) glyph: Option<u16>,
 }
 
 impl MathChar {
     /// A math character of the given family and code.
     #[must_use]
     pub const fn new(family: u8, ch: u32) -> MathChar {
-        MathChar { family, ch }
+        MathChar {
+            family,
+            ch,
+            glyph: None,
+        }
+    }
+
+    /// A math character whose glyph id is already chosen.
+    #[must_use]
+    pub(crate) const fn with_glyph(family: u8, glyph: u16) -> MathChar {
+        MathChar {
+            family,
+            ch: glyph as u32,
+            glyph: Some(glyph),
+        }
     }
 
     /// The Unicode accent glyph candidates for the legacy `\widehat` and

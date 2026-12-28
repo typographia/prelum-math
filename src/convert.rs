@@ -24,7 +24,7 @@ use crate::atom::{
 use crate::delim::{
     char_box, math_constant, otf_assembly_box, scaled_units, var_delimiter, Delimiter,
 };
-use crate::fonts::{Lost, LostChar, MathFonts};
+use crate::fonts::{resolve_glyph, Lost, LostChar, MathFonts};
 use crate::style::{Size, Style};
 
 /// The parameters a formula reads from the interpreter's eqtb.
@@ -437,18 +437,18 @@ fn make_ord(items: &mut Vec<Item>, at: usize, style: Style, fonts: &impl MathFon
     if let Some(Item::Atom(atom)) = items.get_mut(at) {
         atom.math_text_char = false;
     }
-    let (family, q_code) = match items.get(at) {
+    let (family, q_char) = match items.get(at) {
         Some(Item::Atom(atom)) if atom.sub.is_none() && atom.sup.is_none() => match atom.nucleus {
-            Nucleus::Char(ch) => (ch.family, ch.ch),
+            Nucleus::Char(ch) => (ch.family, ch),
             _ => return false,
         },
         _ => return false,
     };
     // The second atom must be one of the six ordinary kinds, and its nucleus
     // a character of the same family (tex.web:14767).
-    let (p_family, p_code, p_class) = match items.get(at + 1) {
+    let (p_family, p_char, p_class) = match items.get(at + 1) {
         Some(Item::Atom(atom)) => match atom.nucleus {
-            Nucleus::Char(ch) => (ch.family, ch.ch, atom.class),
+            Nucleus::Char(ch) => (ch.family, ch, atom.class),
             _ => return false,
         },
         _ => return false,
@@ -470,16 +470,10 @@ fn make_ord(items: &mut Vec<Item>, at: usize, style: Style, fonts: &impl MathFon
     if let Some(Item::Atom(atom)) = items.get_mut(at) {
         atom.math_text_char = true;
     }
-    let Ok(q_code) = u16::try_from(q_code) else {
-        return false;
-    };
-    let Ok(p_code) = u8::try_from(p_code) else {
-        return false;
-    };
     let field = LostChar {
         size: style.size(),
         family,
-        ch: q_code as u8,
+        ch: q_char.ch as u8,
     };
     let Some((_, tfm)) = fonts.font(style.size(), family) else {
         // The first pass's `fetch` is the one that meets a missing family
@@ -489,6 +483,17 @@ fn make_ord(items: &mut Vec<Item>, at: usize, style: Style, fonts: &impl MathFon
         if let Some(Item::Atom(atom)) = items.get_mut(at) {
             atom.nucleus = Nucleus::Empty;
         }
+        return false;
+    };
+    // A native OpenType math font has no TeX ligature program; the shaper
+    // selects its glyphs and the MATH table its variants.
+    if tfm.math_glyph(q_char.ch).is_some() {
+        return false;
+    }
+    let Some(q_code) = resolve_glyph(tfm, q_char) else {
+        return false;
+    };
+    let Some(p_code) = resolve_glyph(tfm, p_char).and_then(|code| u8::try_from(code).ok()) else {
         return false;
     };
     let Some(info) = tfm.char_info(q_code) else {
@@ -779,20 +784,20 @@ fn append_nucleus(
                 fonts.lost(Lost::Family(lost_char(*ch, style)));
                 return 0;
             };
-            let Ok(code) = u16::try_from(ch.ch) else {
+            let Some(glyph) = resolve_glyph(tfm, *ch) else {
                 return 0;
             };
-            if !tfm.char_exists(code) {
+            if !tfm.char_exists(glyph) {
                 // The font is there but not the character (tex.web:14229).
                 fonts.lost(Lost::Char(lost_char(*ch, style)));
                 return 0;
             }
-            let Some(info) = tfm.char_info(code) else {
+            let Some(info) = tfm.char_info(glyph) else {
                 return 0;
             };
             list.push(Node::Glyph(Glyph::new(
                 id,
-                ch.ch,
+                u32::from(glyph),
                 Dimensions::new(info.width, info.height, info.depth),
             )));
             // `(math_type=math_text_char) and (space(cur_f)<>0)`: a
@@ -1036,7 +1041,7 @@ fn ot_large_operator(
     }
     let (id, tfm) = fonts.font(style.size(), ch.family)?;
     let display_min = tfm.math_constant(3)?;
-    let glyph = u16::try_from(ch.ch).ok()?;
+    let glyph = resolve_glyph(tfm, ch)?;
     let info = tfm.char_info(glyph)?;
     let minimum = display_min.max(info.height.saturating_add(info.depth).saturating_mul(5) / 4);
     let mut chosen = glyph;
@@ -1068,7 +1073,7 @@ fn ot_large_operator(
         .math_italic_correction(chosen)
         .map_or(0, |units| scaled_units(tfm, units));
     let boxed = clean_box(
-        &Script::Char(MathChar::new(ch.family, u32::from(chosen))),
+        &Script::Char(MathChar::with_glyph(ch.family, chosen)),
         style,
         fonts,
         params,
@@ -1085,7 +1090,7 @@ fn enlarge(ch: MathChar, style: Style, fonts: &impl MathFonts) -> MathChar {
     let Some((_, tfm)) = fonts.font(style.size(), ch.family) else {
         return ch;
     };
-    let Ok(code) = u16::try_from(ch.ch) else {
+    let Some(code) = resolve_glyph(tfm, ch) else {
         return ch;
     };
     let Some(info) = tfm.char_info(code) else {
@@ -1096,7 +1101,7 @@ fn enlarge(ch: MathChar, style: Style, fonts: &impl MathFonts) -> MathChar {
     }
     let next = u32::from(info.remainder);
     match u16::try_from(next) {
-        Ok(code) if tfm.char_info(code).is_some() => MathChar::new(ch.family, next),
+        Ok(code) if tfm.char_info(code).is_some() => MathChar::with_glyph(ch.family, code),
         _ => ch,
     }
 }
@@ -1105,11 +1110,7 @@ fn enlarge(ch: MathChar, style: Style, fonts: &impl MathFonts) -> MathChar {
 fn italic(ch: MathChar, style: Style, fonts: &impl MathFonts) -> Scaled {
     fonts
         .font(style.size(), ch.family)
-        .and_then(|(_, tfm)| {
-            u16::try_from(ch.ch)
-                .ok()
-                .and_then(|code| tfm.char_info(code))
-        })
+        .and_then(|(_, tfm)| resolve_glyph(tfm, ch).and_then(|code| tfm.char_info(code)))
         .map_or(0, |info| info.italic)
 }
 
@@ -1174,10 +1175,10 @@ fn ot_script_kern(
     let Some((_, script_tfm)) = fonts.font(script_style.size(), script_ch.family) else {
         return 0;
     };
-    let Ok(base_glyph) = u16::try_from(base_ch.ch) else {
+    let Some(base_glyph) = resolve_glyph(base_tfm, base_ch) else {
         return 0;
     };
-    let Ok(script_glyph) = u16::try_from(script_ch.ch) else {
+    let Some(script_glyph) = resolve_glyph(script_tfm, script_ch) else {
         return 0;
     };
     let Some(base_info) = base_tfm.char_info(base_glyph) else {
@@ -1913,10 +1914,10 @@ fn make_accent(
         let body_attachment = bare_char(body).map_or_else(
             || half(width),
             |base| {
-                let Ok(glyph) = u16::try_from(base.ch) else {
+                let Some((_, base_tfm)) = fonts.font(style.size(), base.family) else {
                     return half(width);
                 };
-                let Some((_, base_tfm)) = fonts.font(style.size(), base.family) else {
+                let Some(glyph) = resolve_glyph(base_tfm, base) else {
                     return half(width);
                 };
                 let Some(info) = base_tfm.char_info(glyph) else {
@@ -2100,7 +2101,7 @@ fn accent_skew(atom: &Atom, style: Style, fonts: &impl MathFonts) -> Scaled {
     let Some((_, tfm)) = fonts.font(style.size(), ch.family) else {
         return 0;
     };
-    let Ok(code) = u16::try_from(ch.ch) else {
+    let Some(code) = resolve_glyph(tfm, ch) else {
         return 0;
     };
     let Some(info) = tfm.char_info(code) else {

@@ -95,6 +95,13 @@ fn encode_glue(h: &mut KeyHasher, glue: &Glue) {
 fn encode_math_char(h: &mut KeyHasher, ch: MathChar) {
     h.u8(ch.family);
     h.u32(ch.ch);
+    match ch.glyph {
+        None => h.u8(0),
+        Some(glyph) => {
+            h.u8(1);
+            h.u32(u32::from(glyph));
+        }
+    }
 }
 
 fn encode_delimiter(h: &mut KeyHasher, delimiter: Delimiter) {

@@ -9,7 +9,23 @@ use prelum_box::Scaled;
 use prelum_font::Metrics;
 use prelum_input::Digest;
 
+use crate::atom::MathChar;
 use crate::style::Size;
+
+/// The glyph or TFM code a math character stands for in `tfm`'s style.
+///
+/// A Unicode OpenType font maps the scalar through its cmap, including the
+/// `ssty` feature its font name enabled for the script sizes; a TFM's code is
+/// the character slot itself.
+pub(crate) fn resolve_glyph(tfm: &dyn Metrics, ch: MathChar) -> Option<u16> {
+    if let Some(glyph) = ch.glyph {
+        return Some(glyph);
+    }
+    if let Some(glyph) = tfm.math_glyph(ch.ch) {
+        return Some(glyph);
+    }
+    u16::try_from(ch.ch).ok()
+}
 
 /// An atom whose family has no font at the size it is set in.
 ///
