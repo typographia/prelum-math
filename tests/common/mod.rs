@@ -147,7 +147,25 @@ pub fn set_in_text_font(list: &[Item], style: Style) -> Vec<Node> {
     mlist_to_hlist_with(list, style, &fonts, &Parameters::PLAIN, false).list
 }
 
+/// The same, for an engine whose math kerns carry LuaTeX's italic subtype.
+pub fn set_lua(list: &[Item], style: Style) -> Vec<Node> {
+    let params = Parameters {
+        lua_kerns: true,
+        ..Parameters::PLAIN
+    };
+    convert_with(list, style, false, &params)
+}
+
 fn convert(list: &[Item], style: Style, penalties: bool) -> Vec<Node> {
+    convert_with(list, style, penalties, &Parameters::PLAIN)
+}
+
+fn convert_with(
+    list: &[Item],
+    style: Style,
+    penalties: bool,
+    params: &Parameters,
+) -> Vec<Node> {
     let tfm = font();
     let extension = rule_font();
     let mut fonts = Families::new();
@@ -158,7 +176,7 @@ fn convert(list: &[Item], style: Style, penalties: bool) -> Vec<Node> {
         fonts.set(size, 2, id, &tfm);
         fonts.set(size, 3, id, &extension);
     }
-    mlist_to_hlist_with(list, style, &fonts, &Parameters::PLAIN, penalties).list
+    mlist_to_hlist_with(list, style, &fonts, params, penalties).list
 }
 
 /// An atom whose nucleus is character `ch` of family zero.

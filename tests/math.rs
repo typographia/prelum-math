@@ -5,7 +5,7 @@
 mod common;
 
 use common::{atom, glues, glyphs, set, set_in_text_font};
-use prelum_box::{Glue, HList, Node, Order};
+use prelum_box::{Glue, HList, Node, Order, KERN_TAG_ITALIC};
 use prelum_math::{Atom, Class, Item, MathChar, Nucleus, Script, Style};
 
 /// An atom of `class` with character `ch` as its nucleus and a script.
@@ -69,6 +69,10 @@ fn rule_success_an_italic_correction_follows_the_character() {
     let nodes = set(&[atom(Class::Ord, b'a')], Style::Text);
     assert_eq!(nodes.len(), 2);
     assert_eq!(nodes[1], Node::Kern(81_920));
+    let lua = common::set_lua(&[atom(Class::Ord, b'a')], Style::Text);
+    assert_eq!(lua.len(), 3);
+    assert_eq!(lua[1], Node::Tag(KERN_TAG_ITALIC));
+    assert_eq!(lua[2], Node::Kern(81_920));
 }
 
 #[test]

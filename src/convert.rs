@@ -12,6 +12,7 @@
 
 use prelum_box::{
     Dimensions, Glue, Glyph, HList, Node, Order, Rule, Scaled, Target, VList, KERN_TAG_EXPLICIT,
+    KERN_TAG_ITALIC,
     MAX_DIMEN, NULL_DIMEN,
 };
 use prelum_font::{MathDirection, MathKernSide, Metrics, Piece};
@@ -54,6 +55,11 @@ pub struct Parameters {
     pub rel_penalty: i32,
     /// `\binoppenalty`: the same after a binary operator.
     pub bin_op_penalty: i32,
+    /// Whether the engine is LuaTeX, whose `math_kern` and math italic
+    /// corrections carry the `italic_kern` subtype (`luatexdir/tex/mlist.c`
+    /// `math_kern` and `make_scripts`) rather than TeX's explicit and normal
+    /// kern subtypes.
+    pub lua_kerns: bool,
 }
 
 impl Parameters {
@@ -69,6 +75,7 @@ impl Parameters {
         delimiter_shortfall: 5 * 65536,
         rel_penalty: 500,
         bin_op_penalty: 700,
+        lua_kerns: false,
     };
 }
 
@@ -267,7 +274,13 @@ fn mlist_to_hlist_measured(
             // subtype to explicit (tex.web:14128), so show_box prints it as
             // `\kern N`.
             Item::MuKern(kern) => {
-                list.push(Node::Tag(KERN_TAG_EXPLICIT));
+                // LuaTeX's `math_kern` (mlist.c:1957) sets subtype
+                // `italic_kern`, which node dumps show as `(italic)`.
+                list.push(Node::Tag(if params.lua_kerns {
+                    KERN_TAG_ITALIC
+                } else {
+                    KERN_TAG_EXPLICIT
+                }));
                 list.push(Node::Kern(mu_mult(*kern, cur_mu(style, fonts))));
             }
             Item::Kern(kern) => list.push(Node::Kern(*kern)),
@@ -810,6 +823,9 @@ fn append_nucleus(
                 info.italic
             };
             if atom.sub.is_none() && italic != 0 {
+                if params.lua_kerns {
+                    list.push(Node::Tag(KERN_TAG_ITALIC));
+                }
                 list.push(Node::Kern(italic));
                 0
             } else {
@@ -2984,8 +3000,14 @@ fn simplify_clean_box(mut node: Node) -> Node {
 }
 
 fn simplify_clean_hlist(h: &mut HList) {
-    if matches!(h.list.as_slice(), [Node::Glyph(_), Node::Kern(_)]) {
-        h.list.pop();
+    match h.list.as_slice() {
+        [Node::Glyph(_), Node::Kern(_)] => {
+            h.list.pop();
+        }
+        [Node::Glyph(_), Node::Tag(KERN_TAG_ITALIC), Node::Kern(_)] => {
+            h.list.truncate(1);
+        }
+        _ => {}
     }
 }
 

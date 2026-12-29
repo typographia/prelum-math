@@ -137,6 +137,7 @@ fn encode_parameters(h: &mut KeyHasher, params: &Parameters) {
     h.i32(params.delimiter_shortfall);
     h.i32(params.rel_penalty);
     h.i32(params.bin_op_penalty);
+    h.bool(params.lua_kerns);
 }
 
 fn encode_atom(h: &mut KeyHasher, atom: &Atom) {

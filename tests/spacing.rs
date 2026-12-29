@@ -95,6 +95,20 @@ fn rule_success_an_explicit_kern_keeps_its_subtype_tag() {
         ),
         "{nodes:?}"
     );
+    // LuaTeX's `math_kern` gives a mu kern the italic subtype (mlist.c:1957).
+    let items = Formula::parse(r"\mkern 3mu")
+        .expect("the formula parses")
+        .items()
+        .to_vec();
+    let lua = common::set_lua(&items, Style::Text);
+    assert!(
+        matches!(
+            lua.as_slice(),
+            [Node::Tag(tag), Node::Kern(width)]
+                if *tag == prelum_box::KERN_TAG_ITALIC && *width == 109_224
+        ),
+        "{lua:?}"
+    );
 }
 
 #[test]
